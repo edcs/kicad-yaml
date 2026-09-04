@@ -534,3 +534,175 @@ sheets:
         assert outcome.changes[0].ref == "R1"
         # recover_user_rotation(stored_angle=45, yaml_rotation=90, "B.Cu")
         assert outcome.changes[0].new_rotation == 45.0
+
+
+import math
+
+import pytest as _pytest  # local alias avoids shadowing the module-level `pytest` import
+
+
+def _yaml_for_rotation_test(name: str, layer: str, rotation) -> str:
+    rot_line = f"          rotation: {rotation}\n" if rotation else ""
+    return f"""\
+project:
+  name: {name}
+board:
+  size: [40, 30]
+global_nets: [VCC, GND]
+templates:
+  fr:
+    symbol: Fake:FakeR
+    footprint: Fake:FakeSMD
+sheets:
+  main:
+    paper: A4
+    components:
+      - ref: R1
+        template: fr
+        pcb:
+          position: [10, 10]
+          layer: {layer}
+{rot_line}        pin_nets: {{"1": VCC, "2": GND}}
+"""
+
+
+def _local_pads(pcb_path, ref="R1"):
+    """Read a footprint's baked local pad positions, asserting the stored
+    angle is 0 (i.e. the board really is freshly built / fully baked, not
+    carrying an un-rebuilt manual rotation)."""
+    board = KiBoard.from_file(str(pcb_path))
+    fp = next(f for f in board.footprints if f.properties["Reference"] == ref)
+    assert (fp.position.angle or 0.0) == 0.0
+    return {p.number: (p.position.X, p.position.Y) for p in fp.pads}
+
+
+def _rotate(pt, angle_deg):
+    theta = math.radians(angle_deg)
+    cos_t, sin_t = math.cos(theta), math.sin(theta)
+    x, y = pt
+    return (x * cos_t - y * sin_t, x * sin_t + y * cos_t)
+
+
+class TestSyncRotationSignConvention:
+    """Discriminating regression tests for how sync combines a footprint's
+    baked (library-comparison) rotation with a further stored angle added
+    in KiCad. 180-apart candidates (e.g. 90 vs 270) are geometrically
+    distinguishable for the asymmetric-pad-numbering FakeSMD footprint, so
+    these catch a sign error that direction-blind cases (0/180) cannot."""
+
+    def test_sync_recovers_90_not_270(self, tmp_path):
+        """Build at rotation 0, then set the footprint's stored angle to
+        +90 directly (nothing else) — total user rotation must be 90."""
+        yaml_path = tmp_path / "design.yaml"
+        yaml_path.write_text(_yaml_for_rotation_test("sign_t1", "front", None))
+
+        result = build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE)
+        assert result.success
+        pcb_path = tmp_path / "sign_t1.kicad_pcb"
+
+        board = KiBoard.from_file(str(pcb_path))
+        r1 = next(fp for fp in board.footprints if fp.properties["Reference"] == "R1")
+        r1.position.angle = 90.0
+        board.to_file(str(pcb_path))
+
+        outcome = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+        assert outcome.warnings == []
+        assert len(outcome.changes) == 1
+        assert outcome.changes[0].new_rotation == 90.0
+
+    def test_sync_recovers_0_from_90_plus_negative_90(self, tmp_path):
+        """Build at rotation 90, then set the stored angle to -90 — total
+        user rotation must be back to 0."""
+        yaml_path = tmp_path / "design.yaml"
+        yaml_path.write_text(_yaml_for_rotation_test("sign_t2", "front", 90))
+
+        result = build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE)
+        assert result.success
+        pcb_path = tmp_path / "sign_t2.kicad_pcb"
+
+        board = KiBoard.from_file(str(pcb_path))
+        r1 = next(fp for fp in board.footprints if fp.properties["Reference"] == "R1")
+        r1.position.angle = -90.0
+        board.to_file(str(pcb_path))
+
+        outcome = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+        assert outcome.warnings == []
+        assert len(outcome.changes) == 1
+        assert outcome.changes[0].new_rotation == 0.0
+
+    def test_sync_back_layer_reproduces_build_geometry(self, tmp_path):
+        """Build at rotation 90 on the back layer, set stored angle to
+        +90, sync, then rebuild from the synced YAML. The rebuilt pads
+        must exactly reproduce the (stored-angle-rotated) geometry the
+        board actually had at sync time — this is the property that
+        actually matters, and it sidesteps having to hand-derive the
+        back-layer expected rotation value."""
+        yaml_path = tmp_path / "design.yaml"
+        yaml_path.write_text(_yaml_for_rotation_test("sign_t3", "back", 90))
+
+        result = build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE)
+        assert result.success
+        pcb_path = tmp_path / "sign_t3.kicad_pcb"
+        pads_before = _local_pads(pcb_path)
+
+        board = KiBoard.from_file(str(pcb_path))
+        r1 = next(fp for fp in board.footprints if fp.properties["Reference"] == "R1")
+        r1.position.angle = 90.0
+        board.to_file(str(pcb_path))
+
+        outcome = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+        assert outcome.warnings == []
+
+        result2 = build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE)
+        assert result2.success
+        pads_after = _local_pads(pcb_path)
+
+        for num, pt in pads_before.items():
+            expected = _rotate(pt, 90.0)
+            actual = pads_after[num]
+            assert actual == _pytest.approx(expected, abs=1e-3), (
+                f"pad {num}: expected {expected}, got {actual}"
+            )
+
+    @_pytest.mark.parametrize("build_rotation", [0, 90, 180, 270])
+    @_pytest.mark.parametrize("stored_delta", [-90, 0, 90, 180])
+    @_pytest.mark.parametrize("layer", ["front", "back"])
+    def test_sync_rotation_round_trip_property(
+        self, tmp_path, build_rotation, stored_delta, layer,
+    ):
+        """For every combination of an initial build rotation, a further
+        stored-angle delta applied in KiCad, and layer: build, apply the
+        delta, sync, then build again. The second build's baked pad
+        geometry must exactly equal the first build's pads rotated by the
+        stored delta — i.e. sync must recover *exactly* the rotation that
+        reproduces what the board actually looked like when synced,
+        regardless of front/back sign conventions. This is the strongest
+        possible check on sync's rotation math."""
+        name = f"rt_{layer}_{build_rotation}_{stored_delta}".replace("-", "n")
+        yaml_path = tmp_path / "design.yaml"
+        yaml_path.write_text(
+            _yaml_for_rotation_test(name, layer, build_rotation or None)
+        )
+
+        result = build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE)
+        assert result.success
+        pcb_path = tmp_path / f"{name}.kicad_pcb"
+        pads_before = _local_pads(pcb_path)
+
+        board = KiBoard.from_file(str(pcb_path))
+        r1 = next(fp for fp in board.footprints if fp.properties["Reference"] == "R1")
+        r1.position.angle = float(stored_delta)
+        board.to_file(str(pcb_path))
+
+        sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+
+        result2 = build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE)
+        assert result2.success
+        pads_after = _local_pads(pcb_path)
+
+        for num, pt in pads_before.items():
+            expected = _rotate(pt, float(stored_delta))
+            actual = pads_after[num]
+            assert actual == _pytest.approx(expected, abs=1e-3), (
+                f"{name} pad {num}: expected {expected}, got {actual}"
+            )
