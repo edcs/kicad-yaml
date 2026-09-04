@@ -310,3 +310,227 @@ sheets:
         output = capsys.readouterr()
         assert "C2" in output.err
         assert "not found" in output.err.lower()
+
+
+class TestSyncGeometryRotationRecovery:
+    """sync recovers a footprint's total user rotation by comparing board
+    pad geometry against the library footprint, instead of trusting the
+    stored PCB angle as a one-shot delta. This is what makes repeated
+    ``sync`` runs against the same (un-rebuilt) .kicad_pcb idempotent."""
+
+    def test_sync_twice_without_build_is_idempotent(self, tmp_path):
+        yaml_text = """\
+project:
+  name: rot_front_test
+board:
+  size: [40, 30]
+global_nets: [VCC, GND]
+templates:
+  fr:
+    symbol: Fake:FakeR
+    footprint: Fake:FakeSMD
+sheets:
+  main:
+    paper: A4
+    components:
+      - ref: R1
+        template: fr
+        pcb:
+          position: [10, 10]
+          layer: front
+          rotation: 90
+        pin_nets: {"1": VCC, "2": GND}
+"""
+        yaml_path = tmp_path / "design.yaml"
+        yaml_path.write_text(yaml_text)
+
+        result = build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE)
+        assert result.success
+        pcb_path = tmp_path / "rot_front_test.kicad_pcb"
+
+        # Simulate the user rotating the part a further 90 deg in KiCad
+        # after the build. KiCad records this as the footprint's own
+        # position.angle; it does not touch the already-baked pad
+        # coordinates written by the build.
+        board = KiBoard.from_file(str(pcb_path))
+        r1 = next(fp for fp in board.footprints if fp.properties["Reference"] == "R1")
+        r1.position.angle = 90.0
+        board.to_file(str(pcb_path))
+
+        outcome1 = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+        assert outcome1.warnings == []
+        yaml = YAML(typ="safe")
+        data = yaml.load(yaml_path)
+        assert data["sheets"]["main"]["components"][0]["pcb"]["rotation"] == 180.0
+
+        # Second sync against the *same*, untouched PCB file must not
+        # drift further. Before the fix this compounded the stored delta
+        # again and produced 270.
+        outcome2 = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+        assert outcome2.warnings == []
+        data2 = yaml.load(yaml_path)
+        assert data2["sheets"]["main"]["components"][0]["pcb"]["rotation"] == 180.0
+
+    def test_sync_recovers_rotation_from_geometry_when_yaml_is_stale(self, tmp_path):
+        yaml_text = """\
+project:
+  name: rot_stale_test
+board:
+  size: [40, 30]
+global_nets: [VCC, GND]
+templates:
+  fr:
+    symbol: Fake:FakeR
+    footprint: Fake:FakeSMD
+sheets:
+  main:
+    paper: A4
+    components:
+      - ref: R1
+        template: fr
+        pcb:
+          position: [10, 10]
+          layer: front
+        pin_nets: {"1": VCC, "2": GND}
+"""
+        yaml_path = tmp_path / "design.yaml"
+        yaml_path.write_text(yaml_text)
+
+        result = build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE)
+        assert result.success
+        pcb_path = tmp_path / "rot_stale_test.kicad_pcb"
+
+        # Hand-edit the YAML's rotation to a wrong value without rebuilding.
+        rt_yaml = YAML(typ="rt")
+        rt_yaml.preserve_quotes = True
+        rt_yaml.indent(mapping=2, sequence=4, offset=2)
+        doc = rt_yaml.load(yaml_path)
+        doc["sheets"]["main"]["components"][0]["pcb"]["rotation"] = 270
+        rt_yaml.dump(doc, yaml_path)
+
+        outcome = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+        assert outcome.warnings == []
+        assert len(outcome.changes) == 1
+        assert outcome.changes[0].new_rotation == 0.0
+
+        safe_yaml = YAML(typ="safe")
+        data = safe_yaml.load(yaml_path)
+        # 0 rotation is stored as an absent key (see _format_rotation).
+        assert "rotation" not in data["sheets"]["main"]["components"][0]["pcb"]
+
+    def test_sync_back_layer_rotation_recovered(self, tmp_path):
+        yaml_text = """\
+project:
+  name: rot_back_test
+board:
+  size: [40, 30]
+global_nets: [VCC, GND]
+templates:
+  fr:
+    symbol: Fake:FakeR
+    footprint: Fake:FakeSMD
+sheets:
+  main:
+    paper: A4
+    components:
+      - ref: R1
+        template: fr
+        pcb:
+          position: [10, 10]
+          layer: back
+          rotation: 90
+        pin_nets: {"1": VCC, "2": GND}
+"""
+        yaml_path = tmp_path / "design.yaml"
+        yaml_path.write_text(yaml_text)
+
+        result = build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE)
+        assert result.success
+        pcb_path = tmp_path / "rot_back_test.kicad_pcb"
+
+        # Same simulated further-90-in-KiCad as the front-layer test.
+        board = KiBoard.from_file(str(pcb_path))
+        r1 = next(fp for fp in board.footprints if fp.properties["Reference"] == "R1")
+        r1.position.angle = 90.0
+        board.to_file(str(pcb_path))
+
+        outcome1 = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+        assert outcome1.warnings == []
+        yaml = YAML(typ="safe")
+        data = yaml.load(yaml_path)
+        # On the back layer, resolve_rotation_for_layer negates the user
+        # rotation before it is stored, so the same simulated stored-angle
+        # bump composes to a different total than on the front layer (0,
+        # i.e. no rotation key, rather than 180). What matters here is
+        # that it is stable across repeated syncs.
+        assert "rotation" not in data["sheets"]["main"]["components"][0]["pcb"]
+
+        outcome2 = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+        assert outcome2.warnings == []
+        data2 = yaml.load(yaml_path)
+        assert "rotation" not in data2["sheets"]["main"]["components"][0]["pcb"]
+
+    def test_sync_symmetric_footprint_keeps_yaml_rotation(self, tmp_path):
+        yaml_text = """\
+project:
+  name: rot_symmetric_test
+board:
+  size: [40, 30]
+global_nets: [VCC, GND]
+templates:
+  ftp:
+    symbol: Fake:FakeC
+    footprint: Fake:FakeTP
+sheets:
+  main:
+    paper: A4
+    components:
+      - ref: TP1
+        template: ftp
+        pcb:
+          position: [10, 10]
+          layer: front
+          rotation: 37
+        pin_nets: {"1": VCC}
+"""
+        yaml_path = tmp_path / "design.yaml"
+        yaml_path.write_text(yaml_text)
+
+        result = build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE)
+        assert result.success
+        pcb_path = tmp_path / "rot_symmetric_test.kicad_pcb"
+
+        outcome = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+        assert outcome.changes == []
+        assert outcome.warnings == []
+
+        safe_yaml = YAML(typ="safe")
+        data = safe_yaml.load(yaml_path)
+        assert data["sheets"]["main"]["components"][0]["pcb"]["rotation"] == 37
+
+    def test_sync_falls_back_with_warning_when_no_fit(self, tmp_path):
+        yaml_src = FIXTURES / "integration_flat.yaml"
+        yaml_copy = tmp_path / "design.yaml"
+        shutil.copy(yaml_src, yaml_copy)
+
+        result = build(yaml_copy, output_dir=tmp_path, kicad_share=FAKE_SHARE)
+        assert result.success
+        pcb_path = tmp_path / "integration_flat.kicad_pcb"
+
+        # Corrupt one of R1's pads so no candidate rotation can fit the
+        # board geometry, and give it a stored angle so the fallback
+        # delta path has something to compute.
+        board = KiBoard.from_file(str(pcb_path))
+        r1 = next(fp for fp in board.footprints if fp.properties["Reference"] == "R1")
+        r1.pads[0].position.X = 999.0
+        r1.position.angle = 45.0
+        board.to_file(str(pcb_path))
+
+        outcome = sync_positions(yaml_copy, pcb_path, kicad_share=FAKE_SHARE)
+
+        assert not outcome.warnings == []
+        assert any("R1" in w for w in outcome.warnings)
+        assert len(outcome.changes) == 1
+        assert outcome.changes[0].ref == "R1"
+        # recover_user_rotation(stored_angle=45, yaml_rotation=90, "B.Cu")
+        assert outcome.changes[0].new_rotation == 45.0
