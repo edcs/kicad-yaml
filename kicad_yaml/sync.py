@@ -183,13 +183,28 @@ def recover_rotation(
     already reflects the full user rotation. If the user then rotates the
     footprint further in KiCad, KiCad does NOT touch the local pad
     coordinates — it only bumps the footprint's stored ``position.angle``.
-    So the pad's position in the footprint's *unrotated* local frame,
-    right now, is always ``pad.position`` rotated by
+
+    Critically, KiCad's file-format ``angle`` field composes with local
+    pad coordinates using the OPPOSITE sign from kicad-yaml's own
+    user-facing ``rotation:`` convention. This was verified directly
+    against pcbnew (``pcbnew.LoadBoard`` + ``fp.Rotate()`` +
+    ``pad.GetPosition()``), not just derived on paper: baking
+    ``rotation: R`` on the front layer produces the exact same absolute
+    pad geometry as loading a rotation-0 build into pcbnew and rotating it
+    by ``-R`` (the file ends up storing ``(at x y -R)``, not ``+R``). So
+    the pad's position in the footprint's *unrotated* local frame, right
+    now, is ``pad.position`` rotated by the *negative* of
     ``board_pos.angle`` (using the exact same rotation formula the build
-    uses to bake rotations in the first place — see ``_rotate_point``).
-    We call that a pad's "world" position (still relative to the
-    footprint's origin, not the board origin — we only care about
-    orientation here, not placement).
+    uses to bake rotations in the first place — see ``_rotate_point`` —
+    just with the angle negated). We call that a pad's "world" position
+    (still relative to the footprint's origin, not the board origin — we
+    only care about orientation here, not placement). Two real,
+    independently pcbnew-cross-validated boards confirm this to
+    sub-micron precision (see tests/fixtures/real_daughterboard and
+    ``TestSyncRealDaughterboard``); an earlier version of this function
+    used the un-negated stored angle here and silently recovered
+    direction-sensitive rotations 180 degrees off on real, KiCad-GUI-
+    rotated parts (e.g. 270 instead of 90).
 
     On the library side, we reproduce exactly what a build would bake in
     for a *candidate* total user rotation: mirror the local pad position
@@ -238,11 +253,30 @@ def recover_rotation(
         # recover — leave the YAML value exactly as it is.
         return yaml_rotation, None
 
-    # Board pads, brought into the footprint's unrotated local ("world")
-    # frame by undoing the footprint's stored angle. See the frame-of-
-    # reference discussion above.
+    # Board pads, brought into the footprint's "world" frame (still
+    # relative to the footprint's own origin) by applying the footprint's
+    # stored angle to its local pad coordinates.
+    #
+    # THE SIGN HERE IS NEGATED RELATIVE TO THE NAIVE READING, AND THAT IS
+    # DELIBERATE — verified against pcbnew directly (pcbnew.LoadBoard +
+    # fp.Rotate(...) + pad.GetPosition()), not just derived on paper:
+    # KiCad's file-format "angle" field composes with local pad
+    # coordinates using the OPPOSITE sign from kicad-yaml's own
+    # user-facing `rotation:` convention (the one `_bake_footprint_rotation`
+    # bakes in). Concretely: baking `rotation: R` on the front layer
+    # produces the exact same absolute pad geometry as loading a
+    # rotation-0 build into pcbnew and calling fp.Rotate() by -R (i.e. the
+    # *file* ends up with `(at x y -R)`), not +R. So to recover the
+    # kicad-yaml rotation that reproduces a board's current geometry, a
+    # pad's local (x, y) must be rotated by the *negative* of the
+    # footprint's stored angle — not the stored angle directly. Two real,
+    # independently pcbnew-cross-validated boards (see
+    # tests/fixtures/real_daughterboard) confirm this to sub-micron
+    # precision; an earlier version of this function used +stored_angle
+    # and silently rotated real, KiCad-GUI-rotated parts 180 degrees off
+    # for direction-sensitive angles (e.g. recovering 270 instead of 90).
     world_board_pads = [
-        (num, *_rotate_point(x, y, stored_angle)) for num, x, y in board_pos.pads
+        (num, *_rotate_point(x, y, -stored_angle)) for num, x, y in board_pos.pads
     ]
 
     candidates = {
