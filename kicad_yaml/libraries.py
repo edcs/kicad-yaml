@@ -7,7 +7,7 @@ import difflib
 import os
 import sys
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, Optional, Sequence, List
 
 from kiutils.footprint import Footprint
 from kiutils.symbol import Symbol, SymbolLib
@@ -26,7 +26,9 @@ class LibraryResolver:
       3. OS default auto-detect
     """
 
-    def __init__(self, kicad_share: Optional[Path] = None) -> None:
+    def __init__(self, kicad_share: Optional[Path] = None,
+                 extra_paths: Sequence[Path] = ()) -> None:
+        self.extra_paths: List[Path] = [Path(p) for p in extra_paths]
         if kicad_share is None:
             env = os.environ.get("KICAD_SHARE")
             if env:
@@ -65,10 +67,11 @@ class LibraryResolver:
         if lib_name in self._footprint_cache:
             return self._footprint_cache[lib_name]
         lib, name = _split_lib_name(lib_name)
-        lib_dir = self.kicad_share / "footprints" / f"{lib}.pretty"
-        if not lib_dir.exists():
+        lib_dir = self._footprint_dir(lib)
+        if lib_dir is None:
             raise LibraryError(
-                f"footprint library '{lib}' not found at {lib_dir}"
+                f"footprint library '{lib}' not found; searched "
+                f"{', '.join(str(p) for p in self._footprint_search_dirs(lib))}"
             )
         fp_path = lib_dir / f"{name}.kicad_mod"
         if not fp_path.exists():
@@ -90,12 +93,39 @@ class LibraryResolver:
     def _load_symbol_lib(self, lib: str) -> SymbolLib:
         if lib in self._symbol_lib_cache:
             return self._symbol_lib_cache[lib]
-        path = self.kicad_share / "symbols" / f"{lib}.kicad_sym"
-        if not path.exists():
-            raise LibraryError(f"symbol library file not found: {path.name}")
+        path = self._symbol_lib_path(lib)
+        if path is None:
+            raise LibraryError(
+                f"symbol library file not found: {lib}.kicad_sym; searched "
+                f"{', '.join(str(p) for p in self._symbol_search_paths(lib))}"
+            )
         sym_lib = SymbolLib.from_file(str(path))
         self._symbol_lib_cache[lib] = sym_lib
         return sym_lib
+
+    # -- search-path helpers -------------------------------------------
+
+    def _footprint_search_dirs(self, lib: str) -> List[Path]:
+        dirs = [base / f"{lib}.pretty" for base in self.extra_paths]
+        dirs.append(self.kicad_share / "footprints" / f"{lib}.pretty")
+        return dirs
+
+    def _footprint_dir(self, lib: str) -> Optional[Path]:
+        for d in self._footprint_search_dirs(lib):
+            if d.is_dir():
+                return d
+        return None
+
+    def _symbol_search_paths(self, lib: str) -> List[Path]:
+        paths = [base / f"{lib}.kicad_sym" for base in self.extra_paths]
+        paths.append(self.kicad_share / "symbols" / f"{lib}.kicad_sym")
+        return paths
+
+    def _symbol_lib_path(self, lib: str) -> Optional[Path]:
+        for p in self._symbol_search_paths(lib):
+            if p.is_file():
+                return p
+        return None
 
 
 def _split_lib_name(lib_name: str) -> tuple[str, str]:

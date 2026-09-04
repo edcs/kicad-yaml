@@ -69,3 +69,41 @@ def test_load_accepts_literal_yaml_string():
 def test_load_accepts_pathlib_path():
     design = load_design(FIXTURES / "minimal_flat.yaml")
     assert design.project.name == "minimal_flat"
+
+
+_MINIMAL = """
+project:
+  name: x
+board:
+  size: [10, 10]
+global_nets: []
+templates: {}
+sheets:
+  main:
+    paper: A4
+"""
+
+
+def test_library_paths_default_empty():
+    design = load_design(_MINIMAL)
+    assert design.library_paths == []
+
+
+def test_library_paths_resolved_relative_to_yaml(tmp_path):
+    (tmp_path / "lib").mkdir()
+    yaml_file = tmp_path / "d.yaml"
+    yaml_file.write_text(_MINIMAL + "library_paths:\n  - lib\n")
+    design = load_design(yaml_file)
+    assert design.library_paths == [(tmp_path / "lib").resolve()]
+
+
+def test_library_paths_missing_dir_errors(tmp_path):
+    yaml_file = tmp_path / "d.yaml"
+    yaml_file.write_text(_MINIMAL + "library_paths:\n  - nope\n")
+    with pytest.raises(LoadError, match="library_paths"):
+        load_design(yaml_file)
+
+
+def test_library_paths_must_be_list():
+    with pytest.raises(LoadError, match="library_paths"):
+        load_design(_MINIMAL + "library_paths: lib\n")

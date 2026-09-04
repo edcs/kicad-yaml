@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union
 
 
@@ -212,6 +213,10 @@ class Design:
     global_nets: List[str]
     templates: Dict[str, Template]
     sheets: Dict[str, Sheet]
+    # Extra directories searched for ``<lib>.pretty/`` and ``<lib>.kicad_sym``
+    # before the stock KiCad install.  Absolute paths; the loader resolves
+    # them relative to the design file.
+    library_paths: List[Path] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if "main" not in self.sheets:
