@@ -18,8 +18,8 @@ from kicad_yaml import kicad_property_patch  # noqa: F401
 
 from kiutils.board import Board as KiBoard
 from kiutils.footprint import Footprint
-from kiutils.items.common import Net, Position
-from kiutils.items.gritems import GrLine
+from kiutils.items.common import Effects, Font, Justify, Net, Position
+from kiutils.items.gritems import GrLine, GrText
 
 from kicad_yaml.layout import (
     ResolvedComponent,
@@ -119,6 +119,25 @@ def _set_property_layer(fp: Footprint, name: str, layer: str) -> None:
             return
 
 
+def _set_property_at(fp: Footprint, name: str, x: float, y: float, angle: float) -> None:
+    """Set the ``(at X Y ANGLE)`` of a footprint property's raw s-expression.
+
+    Coordinates are in the footprint's local frame; because kicad-yaml bakes
+    rotation into the footprint (stored angle 0), local == board offset.
+    ``angle`` is the absolute text angle, as KiCad stores it.
+    """
+    raw_map = getattr(fp, "_rawProperties", None)
+    if not raw_map or name not in raw_map:
+        return
+    raw = raw_map[name]
+    new_at = ["at", round(float(x), 6), round(float(y), 6), round(float(angle) % 360.0, 6)]
+    for i, item in enumerate(raw):
+        if isinstance(item, list) and len(item) >= 1 and item[0] == "at":
+            raw[i] = new_at
+            return
+    raw.insert(3, new_at)
+
+
 def _set_property_font_size(fp: Footprint, name: str, size: tuple) -> None:
     """Set the font size inside a footprint property's raw s-expression.
 
@@ -212,6 +231,7 @@ def write_pcb(
     if design.board.layers == 4:
         _add_inner_copper_layers(board)
     _set_outline(board, design)
+    _add_board_texts(board, design)
     _set_net_table(board, net_order)
 
     net_index = {name: i + 1 for i, name in enumerate(net_order)}
@@ -272,6 +292,12 @@ def write_pcb(
                             (round(_cx + _dx, 3), round(_cy + _dy, 3))
                         )
 
+    # Explicit board.vias are regenerated every build too, so any preserved
+    # copy at the same spot (e.g. a hand-placed via the YAML now owns, or an
+    # older drill size) is dropped in favour of the YAML definition.
+    for _bv in design.board.vias:
+        auto_via_positions.add((round(_bv.position[0], 3), round(_bv.position[1], 3)))
+
     by_ref = {rc.ref: rc for rc in resolved}
     fresh_segments_by_track: list = []
     auto_track_net_nums = set()
@@ -312,8 +338,90 @@ def write_pcb(
         for s in segs:
             board.traceItems.append(s)
 
+    for ki_via in _board_vias_to_ki(design, net_index, topology):
+        board.traceItems.append(ki_via)
+
     board.to_file(str(output))
     return skipped_vias
+
+
+def _add_board_texts(board: KiBoard, design: Design) -> None:
+    """Emit ``board.texts`` as free-standing ``gr_text`` items."""
+    for t in design.board.texts:
+        size = t.size or design.board.reference_font_size or (1.0, 1.0)
+        mirror = t.mirror if t.mirror is not None else t.layer.startswith("B.")
+        effects = Effects(
+            font=Font(width=size[0], height=size[1], thickness=t.thickness),
+            justify=Justify(horizontally=t.justify, mirror=mirror),
+        )
+        board.graphicItems.append(
+            GrText(
+                text=t.text,
+                position=Position(
+                    X=t.position[0], Y=t.position[1],
+                    angle=(t.rotation % 360.0) if t.rotation else None,
+                ),
+                layer=t.layer,
+                effects=effects,
+                tstamp=str(uuid.uuid4()),
+            )
+        )
+
+
+def _board_vias_to_ki(design: Design, net_index: dict, topology: Optional[SheetTopology]) -> list:
+    """Construct kiutils Vias for every ``board.vias`` entry. Nets resolve
+    relative to the root sheet, like ``board.zones``."""
+    if not design.board.vias:
+        return []
+    try:
+        from kiutils.items.brditems import Via as KiVia
+    except Exception:
+        return []
+    out = []
+    for bv in design.board.vias:
+        qualified = qualify_net_name(
+            bv.net, sheet_id="main", design=design, topology=topology,
+        )
+        out.append(KiVia(
+            position=Position(X=bv.position[0], Y=bv.position[1]),
+            size=bv.size,
+            drill=bv.drill,
+            layers=["F.Cu", "B.Cu"],
+            net=net_index.get(qualified, 0),
+            tstamp=str(uuid.uuid4()),
+        ))
+    return out
+
+
+def placed_label_positions(template_fp: Footprint, rotation_ccw: float, layer: Layer) -> dict:
+    """Where a footprint's Reference/Value labels land when ``build`` places
+    the library footprint ``template_fp`` with the given user rotation and
+    layer, before any ``pcb.labels`` override: ``{name: (x, y, angle)}`` in
+    the footprint's (baked, so board-aligned) local frame with absolute text
+    angle. ``sync`` compares the board against this to decide whether a
+    label has been moved by hand.
+    """
+    fp = copy.deepcopy(template_fp)
+    angle = resolve_rotation_for_layer(rotation_ccw, layer)
+    if layer is Layer.BACK:
+        flip_footprint_to_back(fp)
+    if angle:
+        _bake_footprint_rotation(fp, angle)
+    out: dict = {}
+    raw = getattr(fp, "_rawProperties", None) or {}
+    for name, item in raw.items():
+        for sub in item[3:] if len(item) > 3 else []:
+            if isinstance(sub, list) and len(sub) >= 3 and sub[0] == "at":
+                try:
+                    out[name] = (
+                        float(sub[1]),
+                        float(sub[2]),
+                        (float(sub[3]) % 360.0) if len(sub) > 3 else 0.0,
+                    )
+                except (TypeError, ValueError):
+                    pass
+                break
+    return out
 
 
 def _read_existing_tracks(output: Path) -> list:
@@ -375,6 +483,12 @@ def _place_footprint(
     if angle:
         _bake_footprint_rotation(fp, angle)
         fp.position.angle = 0.0
+    # Explicit label placement (from design.yaml / written back by sync)
+    # overrides the rotated library default. Offsets are board-frame.
+    for prop_name, key in (("Reference", "reference"), ("Value", "value")):
+        placement = rc.pcb_labels.get(key)
+        if placement is not None:
+            _set_property_at(fp, prop_name, placement.offset[0], placement.offset[1], placement.rotation)
     if fp.properties is None:
         fp.properties = {}
     fp.properties["Reference"] = rc.ref

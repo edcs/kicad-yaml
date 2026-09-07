@@ -782,11 +782,18 @@ class TestSyncRealDaughterboard:
 
     REAL_BOARD = FIXTURES / "real_daughterboard"
 
+    @staticmethod
+    def _copy_fixture(src: Path, dst: Path) -> None:
+        # The fixture files are read-only; sync may now legitimately write
+        # the YAML (label placements), so the working copies must be writable.
+        shutil.copy(src, dst)
+        dst.chmod(0o644)
+
     def test_sync_reports_no_changes_except_expected_u1_warning(self, tmp_path):
         yaml_path = tmp_path / "design.yaml"
         pcb_path = tmp_path / "daughterboard.kicad_pcb"
-        shutil.copy(self.REAL_BOARD / "design.yaml", yaml_path)
-        shutil.copy(self.REAL_BOARD / "daughterboard.kicad_pcb", pcb_path)
+        self._copy_fixture(self.REAL_BOARD / "design.yaml", yaml_path)
+        self._copy_fixture(self.REAL_BOARD / "daughterboard.kicad_pcb", pcb_path)
 
         original_yaml_text = yaml_path.read_text()
 
@@ -796,9 +803,6 @@ class TestSyncRealDaughterboard:
 
         assert outcome.changes == []
         assert outcome.missing_refs == []
-        # The YAML must be byte-for-byte unchanged: no changes means
-        # sync_positions never even writes the file back out.
-        assert yaml_path.read_text() == original_yaml_text
 
         # U1's thermal-via pads were hand-edited on the real board, so its
         # geometry legitimately can't fit any candidate rotation; that's
@@ -806,13 +810,40 @@ class TestSyncRealDaughterboard:
         assert len(outcome.warnings) == 1
         assert "U1" in outcome.warnings[0]
 
+        # The board's silkscreen references were dragged around by hand in
+        # KiCad, so sync records those (and only those) as label placements;
+        # the YAML otherwise stays as it was, and a second sync is a no-op.
+        assert outcome.label_changes
+        assert all("label" in text for text in outcome.label_changes)
+        synced_text = yaml_path.read_text()
+        assert synced_text != original_yaml_text
+
+        # Semantically, the only difference is the added `labels` mappings.
+        from ruamel.yaml import YAML as _Y
+        before = _Y(typ="safe").load(original_yaml_text)
+        after = _Y(typ="safe").load(synced_text)
+        n_labels = 0
+        for sheet in after["sheets"].values():
+            for comp in sheet.get("components") or []:
+                if "labels" in comp["pcb"]:
+                    n_labels += 1
+                    del comp["pcb"]["labels"]
+        assert n_labels == len({t.split(":")[0] for t in outcome.label_changes})
+        assert after == before
+
+        again = sync_positions(
+            yaml_path, pcb_path, kicad_share=self.REAL_BOARD / "kicad_share",
+        )
+        assert again.changes == [] and again.label_changes == []
+        assert yaml_path.read_text() == synced_text
+
     def test_sync_command_reports_no_position_changes_on_real_board(
         self, tmp_path, monkeypatch, capsys,
     ):
         yaml_path = tmp_path / "design.yaml"
         pcb_path = tmp_path / "daughterboard.kicad_pcb"
-        shutil.copy(self.REAL_BOARD / "design.yaml", yaml_path)
-        shutil.copy(self.REAL_BOARD / "daughterboard.kicad_pcb", pcb_path)
+        self._copy_fixture(self.REAL_BOARD / "design.yaml", yaml_path)
+        self._copy_fixture(self.REAL_BOARD / "daughterboard.kicad_pcb", pcb_path)
         monkeypatch.setenv("KICAD_SHARE", str(self.REAL_BOARD / "kicad_share"))
 
         exit_code = main(["sync", str(yaml_path)])
