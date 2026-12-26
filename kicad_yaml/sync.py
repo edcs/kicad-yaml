@@ -70,41 +70,6 @@ def read_pcb_positions(pcb_path: Path) -> Dict[str, FootprintPosition]:
     return positions
 
 
-def recover_user_rotation(
-    stored_angle: float,
-    yaml_rotation: float,
-    layer: str,
-) -> float:
-    """Convert a stored PCB angle delta back to user-facing CCW rotation.
-
-    FALLBACK PATH ONLY. This treats ``stored_angle`` as a one-shot delta
-    the user added in KiCad *since the last build*, which is only true
-    when every ``sync`` is immediately followed by a ``build``. Running
-    ``sync`` twice against the same .kicad_pcb double-counts the delta and
-    silently corrupts the rotation (this is the bug that shipped a bad
-    board). ``sync_positions`` now recovers rotation from board-vs-library
-    pad geometry instead (see ``recover_rotation``), which is idempotent
-    because it only ever looks at where the pads *are*, never at what
-    changed since some earlier state. This function is kept only as the
-    fallback for footprints whose geometry doesn't cleanly match any
-    candidate rotation (see ``recover_rotation``'s docstring) — do not
-    call it directly as sync's primary path.
-
-    Args:
-        stored_angle: The footprint's position.angle from the .kicad_pcb.
-        yaml_rotation: The current rotation value from design.yaml (user CCW).
-        layer: Footprint layer string ("F.Cu" or "B.Cu").
-
-    Returns:
-        The new user-facing CCW rotation (0-360).
-    """
-    if layer == "F.Cu":
-        delta = stored_angle % 360.0
-    else:
-        delta = (-stored_angle) % 360.0
-    return (yaml_rotation + delta) % 360.0
-
-
 # Tolerance for the geometry-based rotation fit, in mm. A candidate
 # rotation is accepted only if every board pad lands within this distance
 # of the correspondingly-numbered transformed library pad.
@@ -155,6 +120,34 @@ def _library_pad_positions(fp) -> Dict[str, List[Tuple[float, float]]]:
             continue
         positions.setdefault(pad.number, []).append((pos.X, pos.Y))
     return positions
+
+
+def _fit_bake_angle(
+    lib_pads: Dict[str, List[Tuple[float, float]]],
+    board_pads: List[Tuple[str, float, float]],
+    is_back: bool,
+) -> Optional[float]:
+    """Least-squares bake angle taking the library pads onto the board pads.
+
+    Only pads whose number is unique on both sides take part, because those
+    are the only ones with a certain partner. Returns None when they carry no
+    orientation information.
+    """
+    board_by_num: Dict[str, List[Tuple[float, float]]] = {}
+    for num, x, y in board_pads:
+        board_by_num.setdefault(num, []).append((x, y))
+    dot = cross = 0.0
+    for num, pts in lib_pads.items():
+        matches = board_by_num.get(num, [])
+        if len(pts) != 1 or len(matches) != 1:
+            continue
+        lx, ly = _mirror_x_point(*pts[0]) if is_back else pts[0]
+        bx, by = matches[0]
+        dot += lx * bx + ly * by
+        cross += lx * by - ly * bx
+    if math.hypot(dot, cross) < 1e-9:
+        return None
+    return math.degrees(math.atan2(cross, dot))
 
 
 def recover_rotation(
@@ -224,10 +217,9 @@ def recover_rotation(
 
     Returns:
         (new_rotation, warning) — warning is None on a clean geometry fit
-        (or a no-op symmetric footprint); otherwise it names ``ref`` and
-        explains that sync fell back to the old stored-angle-delta method
-        (see ``recover_user_rotation``), which is not idempotent and
-        should be treated as a signal to rebuild the board.
+        (or a footprint with no orientation information). Otherwise it names
+        ``ref`` and the YAML rotation is returned unchanged: a wrong guess
+        here would put pads on the wrong nets at the next build.
     """
     layer = board_pos.layer
     stored_angle = board_pos.angle
@@ -235,12 +227,10 @@ def recover_rotation(
     layer_enum = Layer.BACK if is_back else Layer.FRONT
 
     if library_footprint is None:
-        warning = (
-            f"{ref}: could not resolve its library footprint to verify "
-            f"rotation by geometry; fell back to the stored-angle delta, "
-            f"which can drift if `sync` runs again before the next `build`"
+        return yaml_rotation, (
+            f"{ref}: could not resolve its library footprint, so its "
+            f"rotation was not checked; kept the YAML value"
         )
-        return recover_user_rotation(stored_angle, yaml_rotation, layer), warning
 
     lib_pads = _library_pad_positions(library_footprint)
     flat_lib_points = [pt for pts in lib_pads.values() for pt in pts]
@@ -281,9 +271,12 @@ def recover_rotation(
 
     candidates = {
         0.0, 90.0, 180.0, 270.0,
-        stored_angle % 360.0,
         yaml_rotation % 360.0,
     }
+    fitted = _fit_bake_angle(lib_pads, world_board_pads, is_back)
+    if fitted is not None:
+        # resolve_rotation_for_layer is its own inverse.
+        candidates.add(resolve_rotation_for_layer(fitted, layer_enum))
 
     best_candidate: Optional[float] = None
     best_error: Optional[float] = None
@@ -318,13 +311,10 @@ def recover_rotation(
         return best_candidate % 360.0, None
 
     fit_desc = f"{best_error:.3f} mm" if best_error is not None else "no candidate fit"
-    warning = (
+    return yaml_rotation, (
         f"{ref}: rotation could not be recovered from pad geometry "
-        f"(best candidate off by {fit_desc}); fell back to the "
-        f"stored-angle delta, which can drift if `sync` runs again "
-        f"before the next `build`"
+        f"(best candidate off by {fit_desc}); kept the YAML value"
     )
-    return recover_user_rotation(stored_angle, yaml_rotation, layer), warning
 
 
 @dataclass
@@ -342,7 +332,7 @@ class SyncOutcome:
     """Result of a sync operation."""
     changes: List[PositionChange]
     missing_refs: List[str]           # refs in YAML but not in PCB
-    warnings: List[str] = field(default_factory=list)  # e.g. rotation-fit fallbacks
+    warnings: List[str] = field(default_factory=list)  # e.g. rotations left unchecked
 
 
 # Tolerances for detecting meaningful changes
@@ -408,7 +398,7 @@ def sync_positions(
 
     Returns:
         SyncOutcome with changes made, any missing refs, and any
-        rotation-recovery fallback warnings.
+        warnings for parts it could not check.
     """
     pcb_positions = read_pcb_positions(pcb_path)
 
@@ -420,10 +410,8 @@ def sync_positions(
             kicad_share=kicad_share, extra_paths=design.library_paths,
         )
     except Exception:
-        # Geometry recovery is a best-effort improvement on top of the
-        # old delta method — if the design can't be loaded or no KiCad
-        # install can be found, every rotation falls back to the delta
-        # method below (with a warning) rather than sync failing outright.
+        # Without the design or a KiCad install, positions still sync but
+        # rotations can't be checked, so each one is kept with a warning.
         footprint_lib_by_ref = {}
         libraries = None
 
@@ -456,7 +444,14 @@ def sync_positions(
             old_x, old_y = float(yaml_pos[0]), float(yaml_pos[1])
             old_rot = float(yaml_pcb.get("rotation", 0.0))
 
-            layer = pcb.layer
+            on_back = pcb.layer == "B.Cu"
+            if on_back != (yaml_pcb.get("layer", "front") == "back"):
+                warnings.append(
+                    f"{ref}: on the {'back' if on_back else 'front'} layer of "
+                    f"the board but not in the YAML; skipped (change "
+                    f"`pcb.layer` in the YAML, then run `sync` again)"
+                )
+                continue
 
             library_footprint = None
             lib_name = footprint_lib_by_ref.get(ref)

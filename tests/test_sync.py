@@ -6,55 +6,10 @@ import pytest
 
 from kicad_yaml import build
 from kicad_yaml.cli import main
-from kicad_yaml.sync import read_pcb_positions, recover_user_rotation
+from kicad_yaml.sync import read_pcb_positions
 
 FIXTURES = Path(__file__).parent / "fixtures"
 FAKE_SHARE = FIXTURES / "fake_kicad_share"
-
-
-class TestRecoverUserRotation:
-    """recover_user_rotation converts a stored PCB angle delta back to
-    user-facing CCW rotation, accounting for baked rotation."""
-
-    def test_front_no_change(self):
-        assert recover_user_rotation(
-            stored_angle=0.0, yaml_rotation=0.0, layer="F.Cu",
-        ) == 0.0
-
-    def test_front_user_rotated(self):
-        assert recover_user_rotation(
-            stored_angle=90.0, yaml_rotation=0.0, layer="F.Cu",
-        ) == 90.0
-
-    def test_front_delta_on_existing(self):
-        assert recover_user_rotation(
-            stored_angle=45.0, yaml_rotation=90.0, layer="F.Cu",
-        ) == 135.0
-
-    def test_front_wraparound(self):
-        assert recover_user_rotation(
-            stored_angle=20.0, yaml_rotation=350.0, layer="F.Cu",
-        ) == 10.0
-
-    def test_back_no_change(self):
-        assert recover_user_rotation(
-            stored_angle=0.0, yaml_rotation=0.0, layer="B.Cu",
-        ) == 0.0
-
-    def test_back_user_rotated(self):
-        assert recover_user_rotation(
-            stored_angle=270.0, yaml_rotation=0.0, layer="B.Cu",
-        ) == 90.0
-
-    def test_back_delta_on_existing(self):
-        assert recover_user_rotation(
-            stored_angle=315.0, yaml_rotation=90.0, layer="B.Cu",
-        ) == 135.0
-
-    def test_back_no_delta(self):
-        assert recover_user_rotation(
-            stored_angle=0.0, yaml_rotation=90.0, layer="B.Cu",
-        ) == 90.0
 
 
 class TestReadPcbPositions:
@@ -133,19 +88,20 @@ class TestSyncPositions:
         yaml_path, pcb_path = self._build_and_get_paths(tmp_path)
 
         # Rotate R1 in KiCad (it's on back layer, yaml rotation=90)
-        # Add 45 CCW from back = stored -45 = 315 in KiCad convention
+        # KiCad's stored angle runs the same way as `rotation` on the back
+        # layer (checked against pcbnew), so 315 there takes 90 to 45.
         board = KiBoard.from_file(str(pcb_path))
         r1 = next(fp for fp in board.footprints if fp.properties["Reference"] == "R1")
         r1.position.angle = 315.0
         board.to_file(str(pcb_path))
 
-        outcome = sync_positions(yaml_path, pcb_path)
+        outcome = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
         assert len(outcome.changes) == 1
 
         yaml = YAML(typ="safe")
         data = yaml.load(yaml_path)
         r1_pcb = data["sheets"]["main"]["components"][0]["pcb"]
-        assert r1_pcb["rotation"] == 135.0
+        assert r1_pcb["rotation"] == 45.0
 
     def test_grid_components_skipped(self, tmp_path):
         yaml_path, pcb_path = self._build_and_get_paths(tmp_path)
@@ -516,7 +472,7 @@ sheets:
         data = safe_yaml.load(yaml_path)
         assert data["sheets"]["main"]["components"][0]["pcb"]["rotation"] == 37
 
-    def test_sync_falls_back_with_warning_when_no_fit(self, tmp_path):
+    def test_sync_keeps_yaml_rotation_with_warning_when_no_fit(self, tmp_path):
         yaml_src = FIXTURES / "integration_flat.yaml"
         yaml_copy = tmp_path / "design.yaml"
         shutil.copy(yaml_src, yaml_copy)
@@ -526,8 +482,8 @@ sheets:
         pcb_path = tmp_path / "integration_flat.kicad_pcb"
 
         # Corrupt one of R1's pads so no candidate rotation can fit the
-        # board geometry, and give it a stored angle so the fallback
-        # delta path has something to compute.
+        # board geometry, and give it a stored angle that must not be
+        # mistaken for a rotation delta.
         board = KiBoard.from_file(str(pcb_path))
         r1 = next(fp for fp in board.footprints if fp.properties["Reference"] == "R1")
         r1.pads[0].position.X = 999.0
@@ -536,12 +492,61 @@ sheets:
 
         outcome = sync_positions(yaml_copy, pcb_path, kicad_share=FAKE_SHARE)
 
-        assert not outcome.warnings == []
         assert any("R1" in w for w in outcome.warnings)
-        assert len(outcome.changes) == 1
-        assert outcome.changes[0].ref == "R1"
-        # recover_user_rotation(stored_angle=45, yaml_rotation=90, "B.Cu")
-        assert outcome.changes[0].new_rotation == 45.0
+        assert outcome.changes == []
+
+    def test_sync_without_kicad_never_changes_rotation(self, tmp_path, monkeypatch):
+        """With no footprint library there is nothing to check a rotation
+        against, so sync must leave it alone rather than guess."""
+        monkeypatch.delenv("KICAD_SHARE", raising=False)
+        monkeypatch.setattr(
+            "kicad_yaml.libraries._auto_detect_kicad_share", lambda: None,
+        )
+        real = FIXTURES / "real_daughterboard"
+        yaml_path = tmp_path / "design.yaml"
+        yaml_path.write_text((real / "design.yaml").read_text())
+
+        outcome = sync_positions(yaml_path, real / "daughterboard.kicad_pcb")
+
+        assert outcome.changes == []
+        assert outcome.warnings
+        assert yaml_path.read_text() == (real / "design.yaml").read_text()
+
+    @pytest.mark.parametrize("layer", ["front", "back"])
+    @pytest.mark.parametrize("built,turned", [(0, 30), (15, 30), (90, 37)])
+    def test_sync_recovers_arbitrary_angles(self, tmp_path, layer, built, turned):
+        yaml_path = tmp_path / "design.yaml"
+        yaml_path.write_text(_yaml_for_rotation_test("anyangle", layer, built))
+        assert build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE).success
+        pcb_path = tmp_path / "anyangle.kicad_pcb"
+        board = KiBoard.from_file(str(pcb_path))
+        _set_kicad_rotation(board.footprints[0], float(turned))
+        board.to_file(str(pcb_path))
+        sign = 1 if layer == "front" else -1
+
+        outcome = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+
+        assert outcome.warnings == []
+        assert outcome.changes[0].new_rotation == (built + sign * turned) % 360
+        again = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+        assert again.changes == [] and again.warnings == []
+
+    def test_sync_skips_a_part_flipped_to_the_other_side(self, tmp_path):
+        yaml_path = tmp_path / "design.yaml"
+        yaml_path.write_text(_yaml_for_rotation_test("flipped", "front", None))
+        before = yaml_path.read_text()
+        assert build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE).success
+        pcb_path = tmp_path / "flipped.kicad_pcb"
+        board = KiBoard.from_file(str(pcb_path))
+        board.footprints[0].layer = "B.Cu"
+        board.footprints[0].position.X += 5
+        board.to_file(str(pcb_path))
+
+        outcome = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+
+        assert outcome.changes == []
+        assert any("R1" in w and "layer" in w for w in outcome.warnings)
+        assert yaml_path.read_text() == before
 
 
 import math
@@ -763,8 +768,7 @@ class TestSyncRealDaughterboard:
     0.5 micron. So `sync` against a copy of this exact PCB must report
     no changes at all, except U1: its thermal-via pads were hand-edited
     on the real board, so geometry recovery legitimately can't find a
-    fit and falls back (a harmless, expected warning, not a rotation
-    change).
+    fit and the YAML value is kept with an expected warning.
 
     This test exists because a purely synthetic round-trip test (see
     TestSyncRotationSignConvention) cannot catch a systematic sign error
@@ -778,7 +782,7 @@ class TestSyncRealDaughterboard:
 
     REAL_BOARD = FIXTURES / "real_daughterboard"
 
-    def test_sync_reports_no_changes_except_expected_u1_fallback(self, tmp_path):
+    def test_sync_reports_no_changes_except_expected_u1_warning(self, tmp_path):
         yaml_path = tmp_path / "design.yaml"
         pcb_path = tmp_path / "daughterboard.kicad_pcb"
         shutil.copy(self.REAL_BOARD / "design.yaml", yaml_path)
@@ -786,7 +790,9 @@ class TestSyncRealDaughterboard:
 
         original_yaml_text = yaml_path.read_text()
 
-        outcome = sync_positions(yaml_path, pcb_path)
+        outcome = sync_positions(
+            yaml_path, pcb_path, kicad_share=self.REAL_BOARD / "kicad_share",
+        )
 
         assert outcome.changes == []
         assert outcome.missing_refs == []
@@ -807,7 +813,7 @@ class TestSyncRealDaughterboard:
         pcb_path = tmp_path / "daughterboard.kicad_pcb"
         shutil.copy(self.REAL_BOARD / "design.yaml", yaml_path)
         shutil.copy(self.REAL_BOARD / "daughterboard.kicad_pcb", pcb_path)
-        monkeypatch.delenv("KICAD_SHARE", raising=False)
+        monkeypatch.setenv("KICAD_SHARE", str(self.REAL_BOARD / "kicad_share"))
 
         exit_code = main(["sync", str(yaml_path)])
         assert exit_code == 0
