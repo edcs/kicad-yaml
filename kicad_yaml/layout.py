@@ -22,6 +22,7 @@ from kicad_yaml.schema import (
     GridCellPart,
     GridTrack,
     GridVia,
+    LabelPlacement,
     Layer,
     SchematicConfig,
     Template,
@@ -44,6 +45,7 @@ class ResolvedComponent:
     sch_position: Optional[Tuple[float, float]]   # None = auto-layout will fill in
     suppress_keepouts: bool = False                # drop footprint-embedded keepout zones
     show_value: Optional[bool] = None              # per-component override for board.hide_values
+    pcb_labels: Dict[str, LabelPlacement] = field(default_factory=dict)  # reference/value label overrides
     no_connect_pins_set: frozenset = field(default_factory=frozenset)
 
     def __post_init__(self) -> None:
@@ -233,6 +235,7 @@ def _resolve_component(
         sch_position=comp.schematic.position if comp.schematic else None,
         suppress_keepouts=comp.suppress_keepouts,
         show_value=comp.show_value,
+        pcb_labels=dict(comp.pcb.labels),
     )
 
 

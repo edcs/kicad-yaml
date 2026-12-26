@@ -87,15 +87,18 @@ def _report_sync(result: BuildResult) -> int:
             print(f"error: [{msg.code}] {msg.message}", file=sys.stderr)
         return 1
     for msg in result.warnings:
-        if msg.code == "SYNC-CHANGED":
+        if msg.code in ("SYNC-CHANGED", "SYNC-LABEL-CHANGED"):
             print(msg.message)
         else:
             print(f"warning: [{msg.code}] {msg.message}", file=sys.stderr)
     n = len([m for m in result.warnings if m.code == "SYNC-CHANGED"])
+    n_labels = len([m for m in result.warnings if m.code == "SYNC-LABEL-CHANGED"])
     if n > 0:
         print(f"ok: updated {n} component(s)")
     else:
         print("ok: no position changes detected")
+    if n_labels > 0:
+        print(f"ok: updated {n_labels} label placement(s)")
     return 0
 
 

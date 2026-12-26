@@ -53,10 +53,43 @@ class BoardZone:
 
 
 @dataclass
+class BoardText:
+    """A free-standing text item on the board (silkscreen label, legend)."""
+    text: str
+    position: Tuple[float, float]           # board coordinates (mm)
+    layer: str = "F.SilkS"                  # KiCad layer name
+    size: Optional[Tuple[float, float]] = None   # [width, height] mm; None → board.reference_font_size or 1×1
+    thickness: float = 0.15                 # stroke width (mm)
+    rotation: float = 0.0                   # degrees
+    justify: Optional[str] = None           # "left" | "right" | None (centred)
+    mirror: Optional[bool] = None           # None → mirrored automatically on B.* layers
+
+
+@dataclass
+class BoardVia:
+    """An explicit through via at an absolute board position."""
+    net: str
+    position: Tuple[float, float]
+    size: float = 0.6                       # annular diameter (mm)
+    drill: float = 0.3                      # hole diameter (mm)
+
+
+@dataclass
+class LabelPlacement:
+    """Where a footprint's reference or value text sits relative to the
+    footprint origin, in board coordinates (independent of the part's
+    rotation), with an absolute text angle."""
+    offset: Tuple[float, float]
+    rotation: float = 0.0
+
+
+@dataclass
 class Board:
     size: Tuple[float, float]     # (width, height) in mm
     paper: str = "A4"
     zones: List[BoardZone] = field(default_factory=list)
+    texts: List[BoardText] = field(default_factory=list)
+    vias: List[BoardVia] = field(default_factory=list)
     layers: int = 2               # copper layer count: 2 (F.Cu/B.Cu) or 4 (+In1.Cu/In2.Cu)
     # Ordered list of copper layer names, top-to-bottom. If None, defaults to the
     # canonical stackup for `layers` (e.g. ["F.Cu", "B.Cu"] for 2-layer).
@@ -86,6 +119,9 @@ class PcbConfig:
     position: Tuple[float, float]
     layer: Layer = Layer.FRONT
     rotation: float = 0.0         # degrees CCW, as viewed from the layer
+    # "reference" / "value" → placement override for the silkscreen labels.
+    # Written back by `sync` when a label is moved in KiCad.
+    labels: Dict[str, LabelPlacement] = field(default_factory=dict)
 
 
 @dataclass

@@ -34,6 +34,9 @@ class FootprintPosition:
     # *before* `angle` (above) is applied. Used by `recover_rotation` to
     # compare board geometry against the library footprint.
     pads: List[Tuple[str, float, float]] = field(default_factory=list)
+    # "Reference" / "Value" → (local X, local Y, absolute angle) of the
+    # property text, straight from the file (same frame caveat as `pads`).
+    labels: Dict[str, Tuple[float, float, float]] = field(default_factory=dict)
 
 
 def read_pcb_positions(pcb_path: Path) -> Dict[str, FootprintPosition]:
@@ -60,12 +63,29 @@ def read_pcb_positions(pcb_path: Path) -> Dict[str, FootprintPosition]:
             if pad_pos is None:
                 continue
             pads.append((pad.number, pad_pos.X, pad_pos.Y))
+        labels: Dict[str, Tuple[float, float, float]] = {}
+        raw_props = getattr(fp, "_rawProperties", None) or {}
+        for name in ("Reference", "Value"):
+            item = raw_props.get(name)
+            if not item or len(item) <= 3:
+                continue
+            for sub in item[3:]:
+                if isinstance(sub, list) and len(sub) >= 3 and sub[0] == "at":
+                    try:
+                        labels[name] = (
+                            float(sub[1]), float(sub[2]),
+                            (float(sub[3]) % 360.0) if len(sub) > 3 else 0.0,
+                        )
+                    except (TypeError, ValueError):
+                        pass
+                    break
         positions[ref] = FootprintPosition(
             x=pos.X if pos else 0.0,
             y=pos.Y if pos else 0.0,
             angle=pos.angle if pos and pos.angle else 0.0,
             layer=fp.layer or "F.Cu",
             pads=pads,
+            labels=labels,
         )
     return positions
 
@@ -333,11 +353,116 @@ class SyncOutcome:
     changes: List[PositionChange]
     missing_refs: List[str]           # refs in YAML but not in PCB
     warnings: List[str] = field(default_factory=list)  # e.g. rotations left unchecked
+    label_changes: List[str] = field(default_factory=list)  # human-readable label placement updates
 
 
 # Tolerances for detecting meaningful changes
 _POS_TOL = 0.001     # mm
 _ROT_TOL = 0.1       # degrees
+# Label placement: KiCad rounds text positions to 0.01 mm-ish on save and a
+# label sitting within this of its library default is "not moved".
+_LABEL_POS_TOL = 0.01  # mm
+_LABEL_ROT_TOL = 0.5   # degrees
+
+
+def _angle_close(a: float, b: float, tol: float = _LABEL_ROT_TOL) -> bool:
+    d = (a - b + 180.0) % 360.0 - 180.0
+    return abs(d) <= tol
+
+
+def _angle_close_mod180(a: float, b: float, tol: float = _LABEL_ROT_TOL) -> bool:
+    """Same glyph orientation, ignoring reading direction. KiCad keeps
+    footprint fields upright by default, so 90 and 270 (or 0 and 180) render
+    identically; kicad-yaml's baked text angle and KiCad's own rotate tool
+    also legitimately differ by 180 for the same geometry."""
+    d = (a - b + 90.0) % 180.0 - 90.0
+    return abs(d) <= tol
+
+
+def _sync_labels(
+    ref: str,
+    yaml_pcb,
+    board_pos: "FootprintPosition",
+    library_footprint,
+    rotation_ccw: float,
+) -> List[str]:
+    """Reconcile ``pcb.labels`` for one component against the board.
+
+    A label that sits where ``build`` would put it by default is not
+    recorded (and any stale ``labels`` entry for it is removed); a label
+    that has been moved or rotated in KiCad is written as a board-frame
+    offset plus absolute angle so the next ``build`` reproduces it.
+    Returns human-readable descriptions of what changed.
+    """
+    from ruamel.yaml.comments import CommentedMap, CommentedSeq
+    from kicad_yaml.pcb import placed_label_positions
+
+    layer = Layer.BACK if board_pos.layer == "B.Cu" else Layer.FRONT
+    defaults = placed_label_positions(library_footprint, rotation_ccw, layer)
+    stored_angle = board_pos.angle
+    existing = yaml_pcb.get("labels")
+    flow = bool(getattr(getattr(yaml_pcb, "fa", None), "flow_style", lambda: False)())
+    messages: List[str] = []
+
+    for name, key in (("Reference", "reference"), ("Value", "value")):
+        if name not in board_pos.labels:
+            continue
+        lx, ly, la = board_pos.labels[name]
+        wx, wy = _rotate_point(lx, ly, -stored_angle)
+        wx, wy = _format_value(wx), _format_value(wy)
+        wa = _format_rotation(la % 360.0)
+
+        default = defaults.get(name)
+        is_default = (
+            default is not None
+            and abs(wx - default[0]) <= _LABEL_POS_TOL
+            and abs(wy - default[1]) <= _LABEL_POS_TOL
+            and _angle_close_mod180(wa, default[2])
+        )
+        current = existing.get(key) if existing else None
+
+        if is_default:
+            if current is not None:
+                del existing[key]
+                messages.append(f"{ref}: {key} label back at library default")
+            continue
+
+        if current is not None:
+            cur_off = current.get("offset") or (None, None)
+            cur_rot = float(current.get("rotation", 0.0))
+            try:
+                unchanged = (
+                    abs(float(cur_off[0]) - wx) <= _LABEL_POS_TOL
+                    and abs(float(cur_off[1]) - wy) <= _LABEL_POS_TOL
+                    and _angle_close(cur_rot, wa)
+                )
+            except (TypeError, ValueError, IndexError):
+                unchanged = False
+            if unchanged:
+                continue
+
+        entry = CommentedMap()
+        offset = CommentedSeq([wx, wy])
+        entry["offset"] = offset
+        if wa != 0.0:
+            entry["rotation"] = wa
+        if flow:
+            offset.fa.set_flow_style()
+            entry.fa.set_flow_style()
+        else:
+            offset.fa.set_flow_style()
+        if existing is None:
+            existing = CommentedMap()
+            if flow:
+                existing.fa.set_flow_style()
+            yaml_pcb["labels"] = existing
+        existing[key] = entry
+        rot_txt = f", rotation {wa}" if wa != 0.0 else ""
+        messages.append(f"{ref}: {key} label -> offset [{wx}, {wy}]{rot_txt}")
+
+    if existing is not None and len(existing) == 0 and "labels" in yaml_pcb:
+        del yaml_pcb["labels"]
+    return messages
 
 
 def _format_value(v: float) -> float:
@@ -427,6 +552,7 @@ def sync_positions(
     changes: List[PositionChange] = []
     missing_refs: List[str] = []
     warnings: List[str] = []
+    label_changes: List[str] = []
 
     for sheet_name, sheet_data in doc["sheets"].items():
         components = sheet_data.get("components")
@@ -477,9 +603,6 @@ def sync_positions(
             )
             rot_changed = abs(new_rot - old_rot) > _ROT_TOL
 
-            if not pos_changed and not rot_changed:
-                continue
-
             if pos_changed:
                 yaml_pos[0] = new_x
                 yaml_pos[1] = new_y
@@ -490,15 +613,31 @@ def sync_positions(
                 else:
                     yaml_pcb["rotation"] = new_rot
 
-            changes.append(PositionChange(
-                ref=ref,
-                old_position=(old_x, old_y),
-                new_position=(new_x, new_y),
-                old_rotation=old_rot,
-                new_rotation=new_rot,
-            ))
+            if pos_changed or rot_changed:
+                changes.append(PositionChange(
+                    ref=ref,
+                    old_position=(old_x, old_y),
+                    new_position=(new_x, new_y),
+                    old_rotation=old_rot,
+                    new_rotation=new_rot,
+                ))
 
-    if changes:
+            # Silkscreen label placement (reference / value) — needs the
+            # library footprint to know where the default would be.
+            if library_footprint is not None:
+                label_changes.extend(
+                    _sync_labels(ref, yaml_pcb, pcb, library_footprint, new_rot)
+                )
+            elif pcb.labels and lib_name is not None:
+                warnings.append(
+                    f"{ref}: library footprint {lib_name} not available; "
+                    f"label placement not synced"
+                )
+
+    if changes or label_changes:
         rt_yaml.dump(doc, yaml_path)
 
-    return SyncOutcome(changes=changes, missing_refs=missing_refs, warnings=warnings)
+    return SyncOutcome(
+        changes=changes, missing_refs=missing_refs, warnings=warnings,
+        label_changes=label_changes,
+    )

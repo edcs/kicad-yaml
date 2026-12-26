@@ -27,6 +27,8 @@ Every key in `design.yaml` is documented here. All sizes and positions are in mi
 | `size` | `[width, height]` | yes | -- | Board outline dimensions |
 | `paper` | string | no | `"A4"` | Default schematic paper size |
 | `zones` | list | no | `[]` | Board-level copper pours (see `board.zones[]`) |
+| `texts` | list | no | `[]` | Free-standing text items, e.g. silkscreen labels (see `board.texts[]`) |
+| `vias` | list | no | `[]` | Explicit through vias at absolute positions (see `board.vias[]`) |
 
 ### `board.zones[]`
 
@@ -54,6 +56,45 @@ board:
     - net: VCC
       layer: F.Cu
       polygon: [[0, 0], [205, 0], [205, 145], [0, 145]]
+```
+
+### `board.texts[]`
+
+Free-standing text on any layer — test-point legends, a board name, a revision. Regenerated on every build, so edit them here rather than in KiCad.
+
+| Field | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `text` | string | yes | -- | The text to draw |
+| `position` | `[x, y]` | yes | -- | Anchor position in board coordinates (mm) |
+| `layer` | string | no | `"F.SilkS"` | KiCad layer. `F.Silkscreen`/`B.Silkscreen` are accepted as aliases. |
+| `size` | `[width, height]` | no | `board.reference_font_size`, else `[1, 1]` | Glyph size (mm) |
+| `thickness` | float | no | `0.15` | Stroke width (mm) |
+| `rotation` | float | no | `0` | Text angle (degrees) |
+| `justify` | string | no | centred | `left`, `right` or `center` |
+| `mirror` | bool | no | auto | Mirrored text reads correctly from the back. Defaults to `true` on `B.*` layers, `false` otherwise. |
+
+```yaml
+board:
+  texts:
+    - {text: "TP1 VCC U2.3", position: [41.9, 20.55], layer: B.SilkS}
+```
+
+### `board.vias[]`
+
+Through vias at fixed board positions, on a net. Use them for stitching or to give a hand-routed track an extra layer change without leaving the YAML. Like grid stitching vias they are regenerated on every build: a via already in the `.kicad_pcb` at the same position (to 0.001 mm) is replaced, so listing a hand-placed via here is the way to take ownership of it (for example to change its drill).
+
+| Field | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `net` | string | yes | -- | Net name. Globals pass through; other nets resolve relative to the root sheet. |
+| `position` | `[x, y]` | yes | -- | Via centre (mm) |
+| `size` | float | no | `0.6` | Annular diameter (mm) |
+| `drill` | float | no | `0.3` | Hole diameter (mm) |
+
+```yaml
+board:
+  vias:
+    - {net: VCC, position: [39.0, 39.2]}
+    - {net: USB_DP, position: [36.6375, 35.8], size: 0.6, drill: 0.3}
 ```
 
 ## `global_nets`
@@ -111,6 +152,22 @@ Dict mapping sheet ID to sheet definition. `"main"` is required and serves as th
 | `position` | `[x, y]` | required | Board coordinates |
 | `layer` | `"front"` or `"back"` | `"front"` | Component side |
 | `rotation` | float | `0` | Degrees CCW as viewed from the layer's outside |
+| `labels` | object | none | Where the reference/value silkscreen text sits (see below) |
+
+#### `pcb.labels`
+
+Overrides the library's default placement of the `Reference` and `Value` text. Keys are `reference` and/or `value`; each takes:
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `offset` | `[dx, dy]` | required | Text anchor relative to the footprint origin, in board coordinates (independent of the part's `rotation`) |
+| `rotation` | float | `0` | Absolute text angle (degrees) |
+
+You rarely write these by hand: drag a label in KiCad, then `kicad-yaml sync` records it here so the next `build` reproduces it. A label dragged back to its library default is removed again. Labels whose orientation differs from the default by exactly 180° count as unmoved (KiCad keeps footprint text upright, so they render identically).
+
+```yaml
+pcb: {position: [2.9, 38.75], rotation: 90, labels: {reference: {offset: [0, -2.95], rotation: 180}}}
+```
 
 ### `schematic`
 

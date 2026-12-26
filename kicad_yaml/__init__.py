@@ -274,6 +274,9 @@ def sync(
             message=f"{c.ref}: {', '.join(parts)}",
         ))
 
+    for text in outcome.label_changes:
+        info.append(Message(severity="warning", code="SYNC-LABEL-CHANGED", message=text))
+
     for ref in outcome.missing_refs:
         info.append(Message(
             severity="warning", code="SYNC-REF-NOT-IN-PCB",
@@ -288,7 +291,7 @@ def sync(
 
     return BuildResult(
         success=True,
-        generated_files=[yaml_path] if outcome.changes else [],
+        generated_files=[yaml_path] if (outcome.changes or outcome.label_changes) else [],
         warnings=info,
     )
 

@@ -20,7 +20,10 @@ from kicad_yaml.expressions import variables_used, ALLOWED_VARS, substitute
 from kicad_yaml.topology import SheetTopology, TopologyError
 from kicad_yaml.schema import (
     Board,
+    BoardText,
+    BoardVia,
     BoardZone,
+    LabelPlacement,
     Component,
     Design,
     Grid,
@@ -46,7 +49,15 @@ _PROJECT_KEYS = {"name", "kicad_version", "format_version"}
 _BOARD_KEYS = {
     "size", "paper", "zones", "layers", "stackup", "plane_assignments",
     "hide_references", "hide_values", "hide_user_text",
-    "reference_font_size",
+    "reference_font_size", "texts", "vias",
+}
+_TEXT_KEYS = {"text", "position", "layer", "size", "thickness", "rotation", "justify", "mirror"}
+_VIA_KEYS = {"net", "position", "size", "drill"}
+_LABEL_KEYS = {"offset", "rotation"}
+# Friendly layer spellings → the names KiCad writes in .kicad_pcb files.
+_LAYER_ALIASES = {
+    "F.Silkscreen": "F.SilkS", "B.Silkscreen": "B.SilkS",
+    "F.Fabrication": "F.Fab", "B.Fabrication": "B.Fab",
 }
 _ZONE_KEYS = {"net", "layer", "polygon", "clearance", "min_thickness", "priority", "name"}
 _TEMPLATE_KEYS = {"symbol", "footprint", "value"}
@@ -55,7 +66,7 @@ _COMPONENT_KEYS = {
     "pcb", "schematic", "pin_nets", "no_connect_pins",
     "suppress_keepouts", "show_value",
 }
-_PCB_KEYS = {"position", "layer", "rotation"}
+_PCB_KEYS = {"position", "layer", "rotation", "labels"}
 _SCH_KEYS = {"position"}
 _GRID_KEYS = {"id", "shape", "pitch", "origin", "order", "layer",
               "parts_per_cell", "start_corner", "vias_per_cell",
@@ -140,6 +151,14 @@ def _build_board(obj: Any) -> Board:
         _build_board_zone(z, f"board.zones[{i}]")
         for i, z in enumerate(obj.get("zones") or [])
     ]
+    texts = [
+        _build_board_text(t, f"board.texts[{i}]")
+        for i, t in enumerate(obj.get("texts") or [])
+    ]
+    vias = [
+        _build_board_via(v, f"board.vias[{i}]")
+        for i, v in enumerate(obj.get("vias") or [])
+    ]
     layers = int(obj.get("layers", 2))
     if layers not in (2, 4):
         raise LoadError(
@@ -177,6 +196,8 @@ def _build_board(obj: Any) -> Board:
         size=_as_xy(obj["size"], "board.size"),
         paper=str(obj.get("paper", "A4")),
         zones=zones,
+        texts=texts,
+        vias=vias,
         layers=layers,
         stackup=stackup,
         plane_assignments=plane_assignments,
@@ -185,6 +206,62 @@ def _build_board(obj: Any) -> Board:
         hide_user_text=bool(obj.get("hide_user_text", False)),
         reference_font_size=_as_xy(obj["reference_font_size"], "board.reference_font_size") if obj.get("reference_font_size") is not None else None,
     )
+
+
+def _build_board_text(obj: Any, context: str) -> BoardText:
+    _require_dict(obj, context)
+    _require_keys(obj, _TEXT_KEYS, context, required={"text", "position"})
+    justify = obj.get("justify")
+    if justify is not None:
+        justify = str(justify)
+        if justify not in ("left", "right", "center"):
+            raise LoadError(
+                f"{context}.justify must be 'left', 'right' or 'center'; got {justify!r}"
+            )
+        if justify == "center":
+            justify = None
+    layer = str(obj.get("layer", "F.SilkS"))
+    layer = _LAYER_ALIASES.get(layer, layer)
+    mirror = obj.get("mirror")
+    return BoardText(
+        text=str(obj["text"]),
+        position=_as_xy(obj["position"], f"{context}.position"),
+        layer=layer,
+        size=_as_xy(obj["size"], f"{context}.size") if obj.get("size") is not None else None,
+        thickness=float(obj.get("thickness", 0.15)),
+        rotation=float(obj.get("rotation", 0.0)),
+        justify=justify,
+        mirror=bool(mirror) if mirror is not None else None,
+    )
+
+
+def _build_board_via(obj: Any, context: str) -> BoardVia:
+    _require_dict(obj, context)
+    _require_keys(obj, _VIA_KEYS, context, required={"net", "position"})
+    return BoardVia(
+        net=str(obj["net"]),
+        position=_as_xy(obj["position"], f"{context}.position"),
+        size=float(obj.get("size", 0.6)),
+        drill=float(obj.get("drill", 0.3)),
+    )
+
+
+def _build_labels(obj: Any, context: str) -> Dict[str, LabelPlacement]:
+    _require_dict(obj, context)
+    out: Dict[str, LabelPlacement] = {}
+    for key, val in obj.items():
+        if key not in ("reference", "value"):
+            raise LoadError(
+                f"{context} keys must be 'reference' or 'value'; got {key!r}"
+            )
+        sub_context = f"{context}.{key}"
+        _require_dict(val, sub_context)
+        _require_keys(val, _LABEL_KEYS, sub_context, required={"offset"})
+        out[key] = LabelPlacement(
+            offset=_as_xy(val["offset"], f"{sub_context}.offset"),
+            rotation=float(val.get("rotation", 0.0)),
+        )
+    return out
 
 
 def _build_board_zone(obj: Any, context: str) -> BoardZone:
@@ -252,6 +329,10 @@ def _build_component(obj: Any, context: str) -> Component:
         position=_as_xy(pcb_data["position"], f"{context}.pcb.position"),
         layer=_as_layer(pcb_data.get("layer", "front"), f"{context}.pcb.layer"),
         rotation=float(pcb_data.get("rotation", 0.0)),
+        labels=(
+            _build_labels(pcb_data["labels"], f"{context}.pcb.labels")
+            if pcb_data.get("labels") is not None else {}
+        ),
     )
     sch: SchematicConfig | None = None
     if "schematic" in obj and obj["schematic"] is not None:
