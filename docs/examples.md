@@ -5,7 +5,7 @@
 The included example at `examples/neopixel_grid/design.yaml` demonstrates the core features on a single sheet:
 
 - 8x8 WS2812B LED grid at 10mm pitch
-- Per-LED 100nF decoupling cap with 3mm offset
+- One 100nF decoupling cap per LED, 4.5mm below its centre
 - 3-pin header for VCC, Data, and GND
 - 100 x 100mm board
 
@@ -15,6 +15,7 @@ project:
 
 board:
   size: [100, 100]
+  hide_references: true
 
 global_nets: [VCC, GND]
 
@@ -57,7 +58,7 @@ sheets:
               "4": "D{index}"
           - template: decoupling_cap
             ref: "C{index}"
-            offset: [0, 3]
+            offset: [0, 4.5]
             pin_nets:
               "1": VCC
               "2": GND
@@ -116,18 +117,18 @@ components:
     pcb:
       position: [20, 125]
       layer: back
-      rotation: 90      # 90° CCW as viewed from the back
+      rotation: 90      # 90° clockwise, looking at the back
     pin_nets:
       A1: GND
       A4: VCC
       # ...
 ```
 
-`rotation` is always expressed as degrees counter-clockwise, **as viewed from the outside of the layer the part sits on**. The tool converts this to KiCad's internal convention automatically.
+`rotation` is in degrees clockwise, **looking at the side of the board the part sits on**. KiCad's own angles run counter-clockwise, and the tool converts between them.
 
 ## Grid expressions
 
-Template variables inside grid cells (`{...}`) are evaluated per-cell using [simpleeval](https://github.com/danthedeluxe/simpleeval):
+Template variables inside grid cells (`{...}`) are evaluated per-cell using [simpleeval](https://github.com/danthedeckie/simpleeval):
 
 | Variable | Description | Range |
 |---|---|---|

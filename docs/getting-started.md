@@ -2,14 +2,17 @@
 
 ## Install
 
+You need [uv](https://docs.astral.sh/uv/) and a KiCad 10 install.
+
 ```bash
 git clone https://github.com/edcs/kicad-yaml.git
 cd kicad-yaml
-uv venv --python 3.12 .venv
-.venv/bin/pip install -e ".[dev]"
+uv run kicad-yaml --version
 ```
 
-Requires a stock KiCad 10 installation. The tool auto-detects the library location on macOS, Linux, and Windows. To override:
+`uv run` creates the virtual environment the first time you use it. To put `kicad-yaml` on your `PATH` instead, run `uv tool install .` in the clone.
+
+kicad-yaml looks for the KiCad libraries in the default install location on macOS, Linux and Windows. To use another location, set `KICAD_SHARE` to the folder that contains `symbols` and `footprints`:
 
 ```bash
 export KICAD_SHARE=/path/to/kicad/SharedSupport
@@ -20,12 +23,28 @@ export KICAD_SHARE=/path/to/kicad/SharedSupport
 ```
 kicad-yaml build <design.yaml> [--output-dir DIR] [--reload]
 kicad-yaml validate <design.yaml>
+kicad-yaml sync <design.yaml>
 kicad-yaml --version
 ```
 
 `build` writes one `.kicad_pcb` and one `.kicad_sch` per sheet. Files go alongside the YAML file, or into `--output-dir`.
 
 `validate` runs the loader and library checks without writing files.
+
+`sync` reads the `.kicad_pcb` beside the YAML and updates the YAML to match it.
+
+### `sync`
+
+Use `sync` when you have moved parts in KiCad and want the YAML to agree:
+
+1. Run `build`, then move or rotate parts and drag their labels in KiCad.
+2. Save the board in KiCad.
+3. Run `sync`. It prints each change and edits the YAML in place, keeping your comments and formatting.
+4. Run `build` again whenever you like. The parts stay where you put them.
+
+`sync` works out each rotation by comparing the pads on the board with the library footprint, so running it twice gives the same answer. If it can't confirm a rotation, for example because the pads were edited or KiCad isn't installed, it leaves the YAML value alone and warns you.
+
+It skips parts that belong to a grid. It also skips a part you flipped to the other side of the board, with a warning: change `pcb.layer` in the YAML, then run `sync` again.
 
 ### `--reload` (macOS)
 
@@ -37,11 +56,18 @@ On Linux and Windows, `--reload` is a silent no-op. If KiCad isn't running or th
 
 ## Route preservation
 
-When `build` overwrites an existing `.kicad_pcb`, it reads the previous file first and copies every track segment, arc, and via into the new output. Manually routed traces therefore survive rebuilds.
+When `build` overwrites a `.kicad_pcb`, it first reads the old file and copies its tracks, arcs and vias into the new one, matching nets by name.
 
-- If a component's position didn't change in the YAML, its tracks stay electrically valid.
-- If a component moved, its tracks will be stale in the new board — they show up as DRC errors and can be rerouted.
-- To start from a clean slate, delete the `.kicad_pcb` before building.
+- If a part hasn't moved, its tracks still connect.
+- If a part has moved, its old tracks stay behind. KiCad's DRC reports them, and you reroute them.
+- If a net no longer exists in the YAML, its tracks stay on the board with no net.
+- If `build` can't read the old file, it stops with `PCB-UNREADABLE` and leaves the file alone.
+
+To start without any routing, delete the `.kicad_pcb` before you build.
+
+Vias from `board.vias` and `vias_per_cell` are regenerated, so moving one in the YAML moves it on the board. Boards built with a version before the final one have no marker on those vias, so delete any leftovers in KiCad once.
+
+A via, zone or plane on a net that no part uses stops the build with `UNKNOWN-NET`, which catches misspelt names.
 
 Board-level zones (`board.zones`) are regenerated from the YAML on every build, not preserved from the previous file.
 
@@ -62,7 +88,7 @@ project:
 
 ```python
 from pathlib import Path
-from kicad_yaml import build, validate, BuildResult
+from kicad_yaml import build, validate, sync, BuildResult
 
 # Build from a file path
 result: BuildResult = build(Path("design.yaml"))
@@ -73,6 +99,9 @@ result = build(yaml_string, output_dir=Path("./out"))
 # Validate without writing
 result = validate(Path("design.yaml"))
 
+# Copy changes made in KiCad back into the YAML
+result = sync(Path("design.yaml"))
+
 # Structured result
 if result.success:
     for path in result.generated_files:
@@ -82,9 +111,9 @@ else:
         print(f"[{error.code}] {error.message}")
 ```
 
-`build()` and `validate()` return a `BuildResult` with structured `Message` objects. Expected failures like schema errors and missing libraries appear in `result.errors`. Only truly unexpected failures raise exceptions.
+`build()`, `validate()` and `sync()` return a `BuildResult` with structured `Message` objects. Expected failures like schema errors and missing libraries appear in `result.errors`. Only truly unexpected failures raise exceptions.
 
-### Parameters
+### `build()` parameters
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
@@ -96,7 +125,7 @@ else:
 ## Tests
 
 ```bash
-.venv/bin/pytest -v
+uv run --extra dev pytest
 ```
 
-Some tests require a KiCad 10 installation and are skipped automatically if one isn't found.
+One test builds the example against the stock libraries, and pytest skips it when KiCad isn't installed.

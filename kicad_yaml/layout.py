@@ -39,7 +39,7 @@ class ResolvedComponent:
     value: str
     pcb_position: Tuple[float, float]
     pcb_layer: Layer
-    pcb_rotation: float           # raw user CCW rotation (not the stored KiCad angle)
+    pcb_rotation: float           # user-facing clockwise rotation (not a KiCad angle)
     pin_nets: Dict[str, str]
     no_connect_pins: List[str]
     sch_position: Optional[Tuple[float, float]]   # None = auto-layout will fill in
@@ -186,11 +186,11 @@ def expand_vias(design: Design) -> List[ResolvedVia]:
 
 
 def resolve_rotation_for_layer(rotation_ccw: float, layer: Layer) -> float:
-    """Translate a user-facing CCW rotation into the KiCad file-stored angle.
+    """Translate a user-facing rotation into the angle the board writer bakes.
 
-    For front-side parts the rotation is stored verbatim.  For back-side
-    parts KiCad applies rotation in the mirrored frame (effective CW as
-    viewed from the front), so we invert the angle to match user intent.
+    Users give degrees clockwise, looking at the side the part sits on.  The
+    writer turns points clockwise as seen from the front, so back-side parts
+    need the opposite sign.  Despite its name, ``rotation_ccw`` is clockwise.
     """
     if layer is Layer.FRONT:
         return rotation_ccw % 360.0

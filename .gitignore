@@ -26,3 +26,4 @@ Thumbs.db
 
 # Override global gitignore exclusions
 !docs/
+!docs/**

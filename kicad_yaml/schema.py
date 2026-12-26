@@ -118,7 +118,7 @@ class Template:
 class PcbConfig:
     position: Tuple[float, float]
     layer: Layer = Layer.FRONT
-    rotation: float = 0.0         # degrees CCW, as viewed from the layer
+    rotation: float = 0.0         # degrees clockwise, looking at the side the part sits on
     # "reference" / "value" → placement override for the silkscreen labels.
     # Written back by `sync` when a label is moved in KiCad.
     labels: Dict[str, LabelPlacement] = field(default_factory=dict)

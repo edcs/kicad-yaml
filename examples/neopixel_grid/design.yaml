@@ -4,6 +4,7 @@ project:
 
 board:
   size: [100, 100]
+  hide_references: true
   paper: A4
 
 global_nets: [VCC, GND]
@@ -52,7 +53,7 @@ sheets:
               "4": "D{index}"
           - template: decoupling_cap
             ref: "C{index}"
-            offset: [0, 3]
+            offset: [0, 4.5]
             pin_nets:
               "1": VCC
               "2": GND

@@ -10,6 +10,7 @@ Every key in `design.yaml` is documented here. All sizes and positions are in mi
 | `board` | object | yes | Physical board properties |
 | `global_nets` | list of string | no | Net names shared across every sheet |
 | `templates` | dict | no | Named component templates |
+| `library_paths` | list of string | no | Folders searched for `<lib>.kicad_sym` and `<lib>.pretty` before the stock KiCad libraries. Relative paths start from the YAML file. |
 | `sheets` | dict | yes | Sheet definitions. Must contain `"main"`. |
 
 ## `project`
@@ -26,6 +27,13 @@ Every key in `design.yaml` is documented here. All sizes and positions are in mi
 |---|---|---|---|---|
 | `size` | `[width, height]` | yes | -- | Board outline dimensions |
 | `paper` | string | no | `"A4"` | Default schematic paper size |
+| `layers` | int | no | `2` | Copper layers: `2` or `4`. Four adds `In1.Cu` and `In2.Cu`. |
+| `stackup` | list of string | no | -- | Copper layer names from top to bottom, one per layer. Used only to check the names in `plane_assignments`. |
+| `plane_assignments` | dict | no | `{}` | `{layer: net}`. Adds a zone covering the whole board on that layer, e.g. `{In1.Cu: GND, In2.Cu: VCC}`. |
+| `hide_references` | bool | no | `false` | Hide every reference designator |
+| `hide_values` | bool | no | `false` | Hide every value |
+| `hide_user_text` | bool | no | `false` | Hide other text inside footprints, such as pin 1 markers |
+| `reference_font_size` | `[width, height]` | no | library's | Size of reference text |
 | `zones` | list | no | `[]` | Board-level copper pours (see `board.zones[]`) |
 | `texts` | list | no | `[]` | Free-standing text items, e.g. silkscreen labels (see `board.texts[]`) |
 | `vias` | list | no | `[]` | Explicit through vias at absolute positions (see `board.vias[]`) |
@@ -69,7 +77,7 @@ Free-standing text on any layer — test-point legends, a board name, a revision
 | `layer` | string | no | `"F.SilkS"` | KiCad layer. `F.Silkscreen`/`B.Silkscreen` are accepted as aliases. |
 | `size` | `[width, height]` | no | `board.reference_font_size`, else `[1, 1]` | Glyph size (mm) |
 | `thickness` | float | no | `0.15` | Stroke width (mm) |
-| `rotation` | float | no | `0` | Text angle (degrees) |
+| `rotation` | float | no | `0` | Text angle, as KiCad shows it (counter-clockwise) |
 | `justify` | string | no | centred | `left`, `right` or `center` |
 | `mirror` | bool | no | auto | Mirrored text reads correctly from the back. Defaults to `true` on `B.*` layers, `false` otherwise. |
 
@@ -141,7 +149,8 @@ Dict mapping sheet ID to sheet definition. `"main"` is required and serves as th
 | `pin_nets` | dict | yes | -- | Pin number/name to net name |
 | `no_connect_pins` | list | no | `[]` | Pins that get NoConnect markers |
 | `schematic` | object | no | auto | Schematic position override |
-| `suppress_keepouts` | bool | no | `false` | Drop any footprint-embedded keepout (rule-area) zones on placement. Use for e.g. the ESP32-S3-WROOM-2 antenna keepout when you want copper pours / traces to flow through that region. Trades a small RF-performance penalty for routing freedom. |
+| `show_value` | bool | no | `board.hide_values` | Show or hide this part's value. `true` also moves it to the silkscreen. |
+| `suppress_keepouts` | bool or `"fill_only"` | no | `false` | `true` drops any footprint-embedded keepout (rule-area) zones on placement. `"fill_only"` keeps them for copper pours but lets tracks and vias through. Use for e.g. the ESP32-S3-WROOM-2 antenna keepout when you want copper pours / traces to flow through that region. Trades a small RF-performance penalty for routing freedom. |
 
 *Either `template` or both `symbol` + `footprint` must be set.
 
@@ -151,7 +160,7 @@ Dict mapping sheet ID to sheet definition. `"main"` is required and serves as th
 |---|---|---|---|
 | `position` | `[x, y]` | required | Board coordinates |
 | `layer` | `"front"` or `"back"` | `"front"` | Component side |
-| `rotation` | float | `0` | Degrees CCW as viewed from the layer's outside |
+| `rotation` | float | `0` | Degrees clockwise, looking at the side the part sits on |
 | `labels` | object | none | Where the reference/value silkscreen text sits (see below) |
 
 #### `pcb.labels`
@@ -161,7 +170,7 @@ Overrides the library's default placement of the `Reference` and `Value` text. K
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `offset` | `[dx, dy]` | required | Text anchor relative to the footprint origin, in board coordinates (independent of the part's `rotation`) |
-| `rotation` | float | `0` | Absolute text angle (degrees) |
+| `rotation` | float | `0` | Absolute text angle, as KiCad shows it (counter-clockwise) |
 
 You rarely write these by hand: drag a label in KiCad, then `kicad-yaml sync` records it here so the next `build` reproduces it. A label dragged back to its library default is removed again. Labels whose orientation differs from the default by exactly 180° count as unmoved (KiCad keeps footprint text upright, so they render identically).
 
@@ -190,7 +199,7 @@ pcb: {position: [2.9, 38.75], rotation: 90, labels: {reference: {offset: [0, -2.
 
 ### `grids[].parts_per_cell[]`
 
-Same fields as `components[]` plus:
+Same fields as `components[]`, except that `pcb`, `schematic`, `suppress_keepouts` and `show_value` have no effect here. Grid parts always have a rotation of 0. Two fields are added:
 
 | Field | Type | Default | Description |
 |---|---|---|---|
@@ -209,6 +218,7 @@ Stitching vias generated once per grid cell.  Typical use: drop a shared net (GN
 | `offset` | `[x, y]` | no | `[0, 0]` | Offset from cell centre. X is auto-mirrored for `layer: back` grids so a right-side offset still sits on the "right" of each cell when viewed from outside. |
 | `size` | float | no | `0.6` | Via annular diameter (mm) |
 | `drill` | float | no | `0.3` | Via hole diameter (mm) |
+| `stride` | `[cols, rows]` | no | `[1, 1]` | Place a via in every Nth column and row only |
 
 **Conflict detection.**  Before writing each via, kicad-yaml checks the candidate position against every pad on every back-side component.  Vias whose copper would overlap a back-side pad are silently dropped, and the build emits a warning with a list of the skipped `(row, col)` cells so you know which to route by hand.
 
