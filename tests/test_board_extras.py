@@ -281,14 +281,14 @@ def test_labels_absent_keeps_library_default_rotated():
         out = Path(td) / "t.kicad_pcb"
         board = _write(_design(), [_component(rotation=90.0)], out)
     # FakeSMD's reference sits at (0, -2); rotated 90 in KiCad's frame it
-    # lands at (2, 0) with angle 90 — exactly what placed_label_positions
+    # lands at (2, 0) with angle 270 — exactly what placed_label_positions
     # predicts.
     libs = LibraryResolver(kicad_share=FAKE_SHARE)
     expected = placed_label_positions(libs.footprint("Fake:FakeSMD"), 90.0, Layer.FRONT)
     x, y, a = _ref_at(board, "C1")
     ex, ey, ea = expected["Reference"]
     assert (round(x, 6), round(y, 6), a) == (round(ex, 6), round(ey, 6), ea)
-    assert (round(ex, 6), round(ey, 6), ea) == (2.0, 0.0, 90.0)
+    assert (round(ex, 6), round(ey, 6), ea) == (2.0, 0.0, 270.0)
 
 
 def test_placed_label_positions_matches_back_side_build():

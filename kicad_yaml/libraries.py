@@ -86,7 +86,17 @@ class LibraryResolver:
             raise LibraryError(
                 f"footprint '{lib_name}' not found.{suffix}"
             )
-        fp = Footprint.from_file(str(fp_path))
+        try:
+            fp = Footprint.from_file(str(fp_path))
+        except Exception as e:
+            raise LibraryError(
+                f"footprint '{lib_name}' could not be read: {e}"
+            ) from e
+        if _has_arc_in_polygon(fp):
+            raise LibraryError(
+                f"footprint '{lib_name}' has a polygon with arc edges, "
+                f"which kiutils does not support"
+            )
         self._footprint_cache[lib_name] = fp
         return fp
 
@@ -126,6 +136,21 @@ class LibraryResolver:
             if p.is_file():
                 return p
         return None
+
+
+def _has_arc_in_polygon(fp: Footprint) -> bool:
+    """kiutils reads an ``(arc ...)`` polygon edge as a point whose
+    coordinates are lists, which breaks any later geometry."""
+    items = list(fp.graphicItems or [])
+    for pad in fp.pads or []:
+        items.extend(pad.customPadPrimitives or [])
+    for zone in fp.zones or []:
+        items.extend(zone.polygons or [])
+    return any(
+        isinstance(pt.X, list)
+        for item in items
+        for pt in getattr(item, "coordinates", None) or []
+    )
 
 
 def _split_lib_name(lib_name: str) -> tuple[str, str]:

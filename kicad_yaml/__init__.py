@@ -12,9 +12,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Literal, Optional, Union
 
+from kicad_yaml import kicad_drill_patch  # noqa: F401 - apply the patch on import
+from kicad_yaml import kicad_via_patch  # noqa: F401 - apply the patch on import
 from kicad_yaml import kicad_net_patch  # noqa: F401 - apply the patch on import
 
-__version__ = "0.0.1"
+__version__ = "0.1.0"
 
 
 @dataclass
@@ -55,7 +57,7 @@ def build(
     from kicad_yaml.layout import (
         expand_design, expand_vias, expand_tracks, assign_schematic_positions,
     )
-    from kicad_yaml.pcb import write_pcb
+    from kicad_yaml.pcb import ExistingBoardError, write_pcb
     from kicad_yaml.schematic import write_schematic
     from kicad_yaml.topology import SheetTopology, TopologyError
 
@@ -89,6 +91,10 @@ def build(
     assign_schematic_positions(resolved, sheet_paper=main_sheet.paper)
 
     net_order = _collect_net_order(design, resolved, topology)
+
+    unknown = _unknown_nets(design, net_order, topology)
+    if unknown:
+        return _fail("UNKNOWN-NET", "; ".join(unknown))
 
     try:
         _preload_libraries(resolved, libraries)
@@ -146,6 +152,8 @@ def build(
                 root_entry = entry
     except LibraryError as e:
         return _fail("LIB-SYMBOL-NOT-FOUND", str(e))
+    except ExistingBoardError as e:
+        return _fail("PCB-UNREADABLE", str(e))
 
     # Keep the KiCad project file's sheet registry in sync so child
     # schematics show up in the Project Manager tree.
@@ -210,11 +218,15 @@ def validate(
         return _fail("LIB-RESOLVER-INIT", str(e))
 
     try:
-        SheetTopology.from_design(design)
+        topology = SheetTopology.from_design(design)
     except TopologyError as e:
         return _fail("TOPOLOGY-ERROR", str(e))
 
     resolved = expand_design(design)
+    unknown = _unknown_nets(
+        design, _collect_net_order(design, resolved, topology), topology)
+    if unknown:
+        return _fail("UNKNOWN-NET", "; ".join(unknown))
     try:
         _preload_libraries(resolved, libraries)
     except LibraryError as e:
@@ -373,6 +385,32 @@ def _collect_net_order(design, resolved, topology) -> List[str]:
                 seen.append(qualified)
                 seen_set.add(qualified)
     return seen
+
+
+def _unknown_nets(design, net_order, topology) -> List[str]:
+    """Describe each via, zone or plane whose net no part uses.
+
+    Written to the board, it would sit on no net at all, so a misspelt name
+    would silently leave a connection out.
+    """
+    from kicad_yaml.pcb import qualify_net_name
+
+    uses = [("main", v.net, "board.vias") for v in design.board.vias]
+    uses += [("main", z.net, "board.zones") for z in design.board.zones]
+    uses += [("main", net, f"board.plane_assignments.{layer}")
+             for layer, net in design.board.plane_assignments.items()]
+    for sheet_id, sheet in design.sheets.items():
+        uses += [(sheet_id, v.net, f"grid '{g.id}' vias_per_cell")
+                 for g in sheet.grids for v in g.vias_per_cell]
+    known = set(net_order)
+    problems: List[str] = []
+    for sheet_id, net, where in uses:
+        qualified = qualify_net_name(
+            net, sheet_id=sheet_id, design=design, topology=topology)
+        text = f"{where}: net '{net}' is not in global_nets or used by any part"
+        if net and qualified not in known and text not in problems:
+            problems.append(text)
+    return problems
 
 
 def _preload_libraries(resolved, libraries) -> None:
