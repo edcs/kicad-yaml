@@ -67,7 +67,7 @@ def test_back_footprint_layer_flipped_and_rotation_inverted():
             value="330",
             pcb_position=(20.0, 25.0),
             pcb_layer=Layer.BACK,
-            pcb_rotation=90.0,      # user wants 90 CCW on the back
+            pcb_rotation=90.0,      # clockwise as seen from the back
             pin_nets={"1": "VCC", "2": "GND"},
             no_connect_pins=[],
             sch_position=(100.0, 100.0),
@@ -90,8 +90,8 @@ def test_back_footprint_layer_flipped_and_rotation_inverted():
     for pad in fp.pads:
         if pad.position is None:
             continue
-        # 90 CCW user → stored 270 on back → baked as 270 on each pad
-        assert pad.position.angle == 270.0
+        # 90 on the back turns pads counter-clockwise as seen from the front
+        assert pad.position.angle == 90.0
     # All pad layers are B.*
     for pad in fp.pads:
         assert all(l.startswith("B.") for l in pad.layers if not l.startswith("*"))

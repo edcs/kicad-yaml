@@ -19,6 +19,7 @@ from kicad_yaml import kicad_property_patch  # noqa: F401
 from kiutils.board import Board as KiBoard
 from kiutils.footprint import Footprint
 from kiutils.items.common import Effects, Font, Justify, Net, Position
+from kiutils.items.fpitems import FpPoly
 from kiutils.items.gritems import GrLine, GrText
 
 from kicad_yaml.layout import (
@@ -33,6 +34,20 @@ from kicad_yaml.topology import SheetTopology
 
 
 EDGE_WIDTH_MM = 0.15
+
+
+# Starts the id of every via this tool generates ("kyml" in ASCII), so the
+# next build can drop them and keep the hand-placed ones.
+_GENERATED_VIA_PREFIX = "6b796d6c"
+
+
+def _generated_via_id() -> str:
+    return _GENERATED_VIA_PREFIX + str(uuid.uuid4())[8:]
+
+
+class ExistingBoardError(ValueError):
+    """The board about to be overwritten can't be read, so its routing
+    can't be carried over."""
 
 
 def qualify_net_name(
@@ -246,6 +261,7 @@ def write_pcb(
 
     if (resolved or vias) and libraries is None:
         libraries = LibraryResolver()
+    copper_layers = [l.name for l in board.layers if l.name.endswith(".Cu")]
     for rc in resolved:
         fp = _place_footprint(rc, libraries, net_order, design, topology)
         # kiutils serialises footprint zones with (net 0) which KiCad
@@ -261,10 +277,13 @@ def write_pcb(
                         continue
                     if rc.suppress_keepouts == "fill_only":
                         _keepout_fill_only(zone)
-                _zone_to_board_coords(zone, fp.position, rc.pcb_layer)
+                _zone_to_board_coords(
+                    zone, fp.position, rc.pcb_layer, copper_layers)
                 zone.tstamp = str(uuid.uuid4())
                 board.zones.append(zone)
             fp.zones = []
+        # kiutils writes library groups without an id, which KiCad rejects.
+        fp.groups = []
         board.footprints.append(fp)
 
     # Compute every position the current vias_per_cell config could OCCUPY
@@ -388,7 +407,7 @@ def _board_vias_to_ki(design: Design, net_index: dict, topology: Optional[SheetT
             drill=bv.drill,
             layers=["F.Cu", "B.Cu"],
             net=net_index.get(qualified, 0),
-            tstamp=str(uuid.uuid4()),
+            tstamp=_generated_via_id(),
         ))
     return out
 
@@ -428,16 +447,27 @@ def _read_existing_tracks(output: Path) -> list:
     """Return all trace items (segments, arcs, vias) from an existing PCB file.
 
     Called before the file is overwritten so that manually routed traces
-    survive a rebuild.  Returns an empty list if the file does not exist
-    or cannot be parsed.
+    survive a rebuild.  Net numbers only mean something next to the old
+    file's own net table, so each item's net is returned by name.  Returns
+    an empty list if the file does not exist, and raises
+    ``ExistingBoardError`` if it can't be read.
     """
     if not output.exists():
         return []
     try:
         old_board = KiBoard.from_file(str(output))
-        return list(old_board.traceItems or [])
-    except Exception:
-        return []
+    except Exception as e:
+        raise ExistingBoardError(
+            f"could not read the existing {output} ({type(e).__name__}: {e}); "
+            f"building would lose its routing. Repair the file, or move it "
+            f"away to start from an unrouted board."
+        ) from e
+    names = {net.number: net.name for net in old_board.nets}
+    items = list(old_board.traceItems or [])
+    for item in items:
+        if isinstance(getattr(item, "net", None), int):
+            item.net = names.get(item.net, "")
+    return items
 
 
 def _set_outline(board: KiBoard, design: Design) -> None:
@@ -535,23 +565,28 @@ def _place_footprint(
 
 
 def _zone_to_board_coords(
-    zone, fp_pos: Position, layer: Layer
+    zone, fp_pos: Position, layer: Layer, copper_layers: List[str],
 ) -> None:
-    """Convert a footprint-local zone to board-level absolute coordinates."""
-    angle_rad = math.radians(fp_pos.angle or 0)
-    mirror_x = layer is Layer.BACK
-    if mirror_x:
-        zone.layers = [_flip_layer(l) for l in zone.layers]
+    """Convert a placed footprint's zone to board-level coordinates.
+
+    ``flip_footprint_to_back`` and ``_bake_footprint_rotation`` have already
+    mirrored and rotated the outline, so only the offset and the layer names
+    are left to apply. A board zone must name its layers, so the wildcards a
+    footprint may use are expanded to ``copper_layers``.
+    """
+    names: List[str] = []
+    for name in zone.layers:
+        if name == "*.Cu":
+            names.extend(copper_layers)
+        elif name == "F&B.Cu":
+            names.extend(["F.Cu", "B.Cu"])
+        else:
+            names.append(_flip_layer(name) if layer is Layer.BACK else name)
+    zone.layers = names
     for poly in zone.polygons or []:
         for pt in poly.coordinates or []:
-            lx, ly = pt.X, pt.Y
-            if mirror_x:
-                lx = -lx
-            # Apply rotation
-            rx = lx * math.cos(angle_rad) - ly * math.sin(angle_rad)
-            ry = lx * math.sin(angle_rad) + ly * math.cos(angle_rad)
-            pt.X = fp_pos.X + rx
-            pt.Y = fp_pos.Y + ry
+            pt.X += fp_pos.X
+            pt.Y += fp_pos.Y
 
 
 def _flip_layer(layer: str) -> str:
@@ -613,6 +648,7 @@ def _sanitise_preserved_traceitems(
 ) -> list:
     """Clean up trace items read from an existing .kicad_pcb for re-write.
 
+    - Skip any via whose id marks it as generated by an earlier build.
     - Skip any via whose position matches an auto-generated stitching via's
       target position (within 0.001 mm).  Those are stale copies that the
       current build is about to regenerate.
@@ -640,7 +676,8 @@ def _sanitise_preserved_traceitems(
         # Drop auto-regenerated vias
         if type_name == "Via" and getattr(item, "position", None) is not None:
             key = (round(item.position.X, 3), round(item.position.Y, 3))
-            if key in auto_via_positions:
+            generated = str(item.tstamp or "").startswith(_GENERATED_VIA_PREFIX)
+            if generated or key in auto_via_positions:
                 continue
 
         # Drop auto-regenerated segments, matched by net ownership
@@ -925,7 +962,7 @@ def _resolved_via_to_ki_via(
         drill=v.drill,
         layers=["F.Cu", "B.Cu"],
         net=net_num,
-        tstamp=str(uuid.uuid4()),
+        tstamp=_generated_via_id(),
     )
     return ki_via
 
@@ -939,6 +976,10 @@ def _bake_footprint_rotation(fp: Footprint, angle_deg: float) -> None:
     rotation, but pad *shape orientations* sometimes don't — resulting in
     rotated coordinates with un-rotated pad rectangles that overlap each
     other.  Baking the rotation removes the ambiguity.
+
+    ``rotate_point`` turns points clockwise on screen, because KiCad's Y axis
+    points down, while KiCad's own angles count counter-clockwise.  Item
+    angles therefore go down by ``angle_deg``, not up.
     """
     theta = math.radians(angle_deg)
     cos_t, sin_t = math.cos(theta), math.sin(theta)
@@ -955,11 +996,18 @@ def _bake_footprint_rotation(fp: Footprint, angle_deg: float) -> None:
         if p is None:
             return
         current = p.angle if p.angle is not None else 0.0
-        p.angle = (current + angle_deg) % 360.0
+        p.angle = (current - angle_deg) % 360.0
 
     for pad in fp.pads or []:
         rotate_point(getattr(pad, "position", None))
         bump_angle(getattr(pad, "position", None))
+
+    if angle_deg % 90.0:
+        # An fp_rect is stored as two corners and is always axis-aligned.
+        fp.graphicItems = [
+            _rect_to_poly(g) if type(g).__name__ == "FpRect" else g
+            for g in fp.graphicItems or []
+        ]
 
     for g in fp.graphicItems or []:
         for attr in ("position", "start", "end", "mid", "center"):
@@ -998,9 +1046,34 @@ def _bake_footprint_rotation(fp: Footprint, angle_deg: float) -> None:
                 if len(sub) >= 4:
                     try:
                         cur = float(sub[3])
-                        sub[3] = (cur + angle_deg) % 360.0
+                        sub[3] = (cur - angle_deg) % 360.0
                     except (TypeError, ValueError):
                         pass
+
+
+def _rect_to_poly(rect) -> FpPoly:
+    x1, y1, x2, y2 = rect.start.X, rect.start.Y, rect.end.X, rect.end.Y
+    return FpPoly(
+        layer=rect.layer,
+        coordinates=[Position(x1, y1), Position(x2, y1),
+                     Position(x2, y2), Position(x1, y2)],
+        width=rect.width, stroke=rect.stroke, fill=rect.fill,
+        locked=rect.locked, tstamp=rect.tstamp,
+    )
+
+
+_MIRRORED_CORNER = {
+    "top_left": "top_right", "top_right": "top_left",
+    "bottom_left": "bottom_right", "bottom_right": "bottom_left",
+}
+
+
+def _mirror_item_points(item) -> None:
+    """X-mirror every point of a graphic item or custom-pad primitive."""
+    for attr in ("position", "start", "end", "mid", "center"):
+        _mirror_x(getattr(item, attr, None))
+    for pt in getattr(item, "coordinates", None) or []:
+        _mirror_x(pt)
 
 
 def flip_footprint_to_back(fp: Footprint) -> None:
@@ -1016,15 +1089,15 @@ def flip_footprint_to_back(fp: Footprint) -> None:
     for pad in fp.pads:
         pad.layers = [_flip_layer(l) for l in pad.layers]
         _mirror_x(getattr(pad, "position", None))
+        pad.chamfer = [_MIRRORED_CORNER.get(c, c) for c in pad.chamfer or []]
+        if pad.drill is not None:
+            _mirror_x(pad.drill.offset)
+        for primitive in pad.customPadPrimitives or []:
+            _mirror_item_points(primitive)
     for g in fp.graphicItems or []:
         if hasattr(g, "layer") and g.layer:
             g.layer = _flip_layer(g.layer)
-        for attr in ("position", "start", "end", "mid", "center"):
-            _mirror_x(getattr(g, attr, None))
-        pts = getattr(g, "coordinates", None)
-        if pts is not None:
-            for pt in pts:
-                _mirror_x(pt)
+        _mirror_item_points(g)
         if type(g).__name__ == "FpText" and getattr(g, "effects", None):
             justify = g.effects.justify
             if justify is not None:

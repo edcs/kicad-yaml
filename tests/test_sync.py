@@ -6,7 +6,9 @@ import pytest
 
 from kicad_yaml import build
 from kicad_yaml.cli import main
-from kicad_yaml.sync import read_pcb_positions
+from kicad_yaml.sync import (
+    FootprintPosition, read_pcb_positions, recover_rotation,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 FAKE_SHARE = FIXTURES / "fake_kicad_share"
@@ -44,6 +46,8 @@ class TestReadPcbPositions:
 import shutil
 
 from kiutils.board import Board as KiBoard
+from kiutils.footprint import Footprint, Pad
+from kiutils.items.common import Position
 from ruamel.yaml import YAML
 
 from kicad_yaml.sync import sync_positions
@@ -494,6 +498,31 @@ sheets:
 
         assert any("R1" in w for w in outcome.warnings)
         assert outcome.changes == []
+
+    def test_unconfirmed_rotation_leaves_labels_alone(self, tmp_path):
+        yaml_path = tmp_path / "design.yaml"
+        yaml_path.write_text(_yaml_for_rotation_test("lab", "front", None))
+        before = yaml_path.read_text()
+        assert build(yaml_path, output_dir=tmp_path, kicad_share=FAKE_SHARE).success
+        pcb_path = tmp_path / "lab.kicad_pcb"
+        board = KiBoard.from_file(str(pcb_path))
+        board.footprints[0].pads[0].position.X = 9.0
+        board.footprints[0].position.angle = 90.0
+        board.to_file(str(pcb_path))
+
+        outcome = sync_positions(yaml_path, pcb_path, kicad_share=FAKE_SHARE)
+
+        assert outcome.warnings and outcome.label_changes == []
+        assert yaml_path.read_text() == before
+
+    @pytest.mark.parametrize("rotation", [0.0, 90.0, 180.0, 270.0])
+    def test_yaml_rotation_wins_when_pads_fit_several_angles(self, rotation):
+        """Four pads with one number look the same at every right angle."""
+        ring = [("1", 2.0, 0.0), ("1", -2.0, 0.0), ("1", 0.0, 2.0), ("1", 0.0, -2.0)]
+        library = Footprint()
+        library.pads = [Pad(number=n, position=Position(x, y)) for n, x, y in ring]
+        board = FootprintPosition(x=0, y=0, angle=0, layer="F.Cu", pads=ring)
+        assert recover_rotation("H1", board, rotation, library) == (rotation, None)
 
     def test_sync_without_kicad_never_changes_rotation(self, tmp_path, monkeypatch):
         """With no footprint library there is nothing to check a rotation

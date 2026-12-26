@@ -94,6 +94,8 @@ def read_pcb_positions(pcb_path: Path) -> Dict[str, FootprintPosition]:
 # rotation is accepted only if every board pad lands within this distance
 # of the correspondingly-numbered transformed library pad.
 _GEOM_FIT_TOL_MM = 0.05
+# Fits closer together than this count as equally good.
+_GEOM_TIE_MM = 0.0005
 
 
 def _rotate_point(x: float, y: float, angle_deg: float) -> Tuple[float, float]:
@@ -289,14 +291,13 @@ def recover_rotation(
         (num, *_rotate_point(x, y, -stored_angle)) for num, x, y in board_pos.pads
     ]
 
-    candidates = {
-        0.0, 90.0, 180.0, 270.0,
-        yaml_rotation % 360.0,
-    }
+    # The YAML value goes first, and only a clearly better fit replaces it:
+    # pads that share a number can fit several rotations equally well.
+    candidates = [yaml_rotation % 360.0, 0.0, 90.0, 180.0, 270.0]
     fitted = _fit_bake_angle(lib_pads, world_board_pads, is_back)
     if fitted is not None:
         # resolve_rotation_for_layer is its own inverse.
-        candidates.add(resolve_rotation_for_layer(fitted, layer_enum))
+        candidates.append(resolve_rotation_for_layer(fitted, layer_enum))
 
     best_candidate: Optional[float] = None
     best_error: Optional[float] = None
@@ -323,7 +324,7 @@ def recover_rotation(
         if not fits:
             continue
 
-        if best_error is None or error < best_error:
+        if best_error is None or error < best_error - _GEOM_TIE_MM:
             best_error = error
             best_candidate = candidate
 
@@ -624,11 +625,12 @@ def sync_positions(
 
             # Silkscreen label placement (reference / value) — needs the
             # library footprint to know where the default would be.
-            if library_footprint is not None:
+            # An unconfirmed rotation puts that default in the wrong place.
+            if library_footprint is not None and warning is None:
                 label_changes.extend(
                     _sync_labels(ref, yaml_pcb, pcb, library_footprint, new_rot)
                 )
-            elif pcb.labels and lib_name is not None:
+            elif library_footprint is None and pcb.labels and lib_name is not None:
                 warnings.append(
                     f"{ref}: library footprint {lib_name} not available; "
                     f"label placement not synced"
