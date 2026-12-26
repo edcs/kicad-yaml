@@ -225,8 +225,17 @@ def validate(
 
 def sync(
     yaml_source: Path,
+    kicad_share: Optional[Path] = None,
 ) -> BuildResult:
-    """Read positions from .kicad_pcb and update the design YAML in-place."""
+    """Read positions from .kicad_pcb and update the design YAML in-place.
+
+    ``kicad_share`` is used to resolve library footprints so rotation can
+    be recovered from board-vs-library pad geometry (see
+    ``kicad_yaml.sync.recover_rotation``); it defaults to the same
+    auto-detection ``build`` uses (``KICAD_SHARE`` env var, then OS
+    auto-detect). If no KiCad install can be found, positions still sync,
+    and each rotation is left unchanged with a warning.
+    """
     from kicad_yaml.sync import sync_positions
 
     yaml_path = Path(yaml_source)
@@ -246,7 +255,7 @@ def sync(
         )
 
     try:
-        outcome = sync_positions(yaml_path, pcb_path)
+        outcome = sync_positions(yaml_path, pcb_path, kicad_share=kicad_share)
     except Exception as e:
         return _fail("SYNC-ERROR", str(e))
 
@@ -269,6 +278,12 @@ def sync(
         info.append(Message(
             severity="warning", code="SYNC-REF-NOT-IN-PCB",
             message=f"{ref} not found in PCB; skipped (run `build` to regenerate)",
+        ))
+
+    for warning in outcome.warnings:
+        info.append(Message(
+            severity="warning", code="SYNC-NOT-RECOVERED",
+            message=warning,
         ))
 
     return BuildResult(

@@ -55,7 +55,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not args.yaml.exists():
             print(f"error: file not found: {args.yaml}", file=sys.stderr)
             return 1
-        result = sync(args.yaml)
+        result = sync(args.yaml, kicad_share=kicad_share)
         return _report_sync(result)
 
     parser.error(f"unknown command {args.command!r}")

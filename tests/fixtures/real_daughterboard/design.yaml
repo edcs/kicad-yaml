@@ -1,0 +1,276 @@
+# Wordclock controller daughterboard, v1.
+#
+# Sits flat on the stripped BACK of the as-fabricated wordclock main board
+# (pcb/as-fabricated/wordclock.kicad_pcb) and replaces every back-side part.
+#
+# Coordinate mapping to the main board (file coordinates, mm):
+#     x_d = 122.0  - x_main
+#     y_d = y_main - 96.75
+# The daughterboard's FRONT (F.Cu) is the component side and faces away from
+# the main board, so it is a mirror of the main board's file view.
+# Every TP position below is a fabbed pad pushed through that mapping.
+# pcb/daughterboard/check_contacts.py verifies them; if it reports a
+# different target centre, copy that centre in here.
+#
+# Interface to the main board: VCC, GND, D1 only.
+
+project:
+  name: daughterboard
+  kicad_version: 10
+
+board:
+  size: [48.5, 43.25]
+  paper: A4
+  hide_values: true
+  hide_user_text: true
+  reference_font_size: [0.8, 0.8]
+  zones:
+  - net: GND
+    layer: F.Cu
+    polygon: [[0, 0], [48.5, 0], [48.5, 43.25], [0, 43.25]]
+    clearance: 0.5
+  - net: VCC
+    layer: B.Cu
+    polygon: [[0, 0], [48.5, 0], [48.5, 43.25], [0, 43.25]]
+    clearance: 0.5
+
+global_nets: [VCC, GND, 3V3]
+
+templates:
+  decoupling_cap_100n:
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0603_1608Metric_Pad1.08x0.95mm_HandSolder
+    value: 100nF
+  resistor_0603:
+    symbol: Device:R
+    footprint: Resistor_SMD:R_0603_1608Metric_Pad0.98x0.95mm_HandSolder
+    value: ""
+  cap_0805:
+    symbol: Device:C
+    footprint: Capacitor_SMD:C_0805_2012Metric_Pad1.18x1.45mm_HandSolder
+    value: ""
+  usb_c_16p:
+    symbol: Connector:USB_C_Receptacle_USB2.0_16P
+    footprint: Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12
+    value: USB-C
+  esp32_s3_wroom_2:
+    symbol: RF_Module:ESP32-S3-WROOM-2
+    footprint: RF_Module:ESP32-S3-WROOM-2
+    value: ESP32-S3-WROOM-2
+  ams1117_3v3:
+    symbol: Regulator_Linear:AMS1117-3.3
+    footprint: Package_TO_SOT_SMD:SOT-223-3_TabPin2
+    value: AMS1117-3.3
+  ds3231mz:
+    symbol: Timer_RTC:DS3231MZ
+    footprint: Package_SO:SOIC-8_3.9x4.9mm_P1.27mm
+    value: DS3231MZ
+  cr1220_holder:
+    symbol: Device:Battery_Cell
+    footprint: Battery:BatteryHolder_LINX_BAT-HLD-012-SMT
+    value: CR1220
+  tactile_switch:
+    symbol: Switch:SW_Push
+    footprint: Button_Switch_SMD:SW_SPST_B3U-1000P
+    value: B3U-1000P
+  usblc6:
+    symbol: Power_Protection:USBLC6-2SC6
+    footprint: Package_TO_SOT_SMD:SOT-23-6
+    value: USBLC6-2SC6
+  # Contact holes to the main board. Ring/drill sizes per spec §5.
+  tp_d1_0:
+    symbol: Connector:TestPoint
+    footprint: TestPoint:TestPoint_THTPad_D1.0mm_Drill0.5mm
+    value: ""
+  tp_d1_5:
+    symbol: Connector:TestPoint
+    footprint: TestPoint:TestPoint_THTPad_D1.5mm_Drill0.7mm
+    value: ""
+  tp_d2_5:
+    symbol: Connector:TestPoint
+    footprint: TestPoint:TestPoint_THTPad_D2.5mm_Drill1.2mm
+    value: ""
+
+sheets:
+  main:
+    paper: A4
+    components:
+      # ---- MCU: same physical spot as the fabbed U1 so the antenna sits over
+      #      the main board's copper-free zone. Antenna toward -y.
+    - ref: U1
+      template: esp32_s3_wroom_2
+      pcb: {position: [19.5, 13.25], layer: front}
+      pin_nets:
+        "1": GND
+        "2": 3V3
+        "3": EN
+        "13": USB_DN
+        "14": USB_DP
+        "16": SCL
+        "17": SDA
+        "27": BOOT
+        "31": MCU_DATA
+        "40": GND
+        "41": GND
+      no_connect_pins: ["28", "29", "30"]
+
+      # ---- USB-C at exactly the fabbed J1 position (mirrored). Opening faces
+      #      +x, the right edge in daughterboard coordinates.
+    - ref: J1
+      template: usb_c_16p
+      pcb: {position: [44.5, 36.75], layer: front, rotation: 270}
+      pin_nets:
+        "A1": GND
+        "A4": VCC
+        "A5": CC1
+        "A6": USB_DP
+        "A7": USB_DN
+        "A9": VCC
+        "A12": GND
+        "B1": GND
+        "B4": VCC
+        "B5": CC2
+        "B6": USB_DP
+        "B7": USB_DN
+        "B9": VCC
+        "B12": GND
+        "SH": GND
+      no_connect_pins: ["A8", "B8"]
+    - ref: U4
+      template: usblc6
+      pcb: {position: [35.5, 36.75], layer: front}
+      pin_nets: {"1": USB_DP, "2": GND, "3": USB_DN, "4": USB_DN, "5": VCC, "6": USB_DP}
+    - ref: R2
+      template: resistor_0603
+      value: 5.1k
+      pcb: {position: [35.5, 39.8], layer: front, rotation: 180}
+      pin_nets: {"1": CC1, "2": GND}
+    - ref: R3
+      template: resistor_0603
+      value: 5.1k
+      pcb: {position: [35.5, 33.8], layer: front, rotation: 180}
+      pin_nets: {"1": CC2, "2": GND}
+    - ref: C118
+      template: cap_0805
+      value: 10uF
+      pcb: {position: [30.0, 39.8], layer: front, rotation: 180}
+      pin_nets: {"1": VCC, "2": GND}
+
+      # ---- 3V3 regulator, top-right, pins in a column at x = 34.35
+    - ref: U2
+      template: ams1117_3v3
+      pcb: {position: [40.0, 13.8], layer: front, rotation: 180}
+      pin_nets: {"1": GND, "2": 3V3, "3": VCC}
+    - ref: C119
+      template: cap_0805
+      value: 10uF
+      pcb: {position: [42.05, 9.0], layer: front, rotation: 180}
+      pin_nets: {"1": VCC, "2": GND}
+    - ref: C120
+      template: cap_0805
+      value: 10uF
+      pcb: {position: [37.9, 19.1], layer: front}
+      pin_nets: {"1": 3V3, "2": GND}
+    - ref: C122
+      template: decoupling_cap_100n
+      pcb: {position: [37.7, 8.8], layer: front}
+      pin_nets: {"1": 3V3, "2": GND}
+
+      # ---- Module supply / EN, left column beside U1 pins 2 and 3
+    - ref: C123
+      template: cap_0805
+      value: 10uF
+      pcb: {position: [6.8, 9.037], layer: front, rotation: 270}
+      pin_nets: {"1": 3V3, "2": GND}
+    - ref: C121
+      template: decoupling_cap_100n
+      pcb: {position: [4.2, 9.062], layer: front, rotation: 270}
+      pin_nets: {"1": 3V3, "2": GND}
+    - ref: R4
+      template: resistor_0603
+      value: 10k
+      pcb: {position: [6.8, 13.1], layer: front, rotation: 90}
+      pin_nets: {"1": 3V3, "2": EN}
+    - ref: C124
+      template: decoupling_cap_100n
+      pcb: {position: [4.2, 13.1], layer: front, rotation: 270}
+      pin_nets: {"1": EN, "2": GND}
+    - ref: R1
+      template: resistor_0603
+      value: 330
+      pcb: {position: [4.9, 22.0], layer: front, rotation: 180}
+      pin_nets: {"1": MCU_DATA, "2": D1}
+    - ref: SW2
+      template: tactile_switch
+      value: EN
+      pcb: {position: [2.9, 39.25], layer: front, rotation: 90}
+      pin_nets: {"1": EN, "2": GND}
+    - ref: SW1
+      template: tactile_switch
+      value: BOOT
+      pcb: {position: [6.75, 39.25], layer: front, rotation: 90}
+      pin_nets: {"1": BOOT, "2": GND}
+
+      # ---- RTC and coin cell along the bottom
+    - ref: R5
+      template: resistor_0603
+      value: 4.7k
+      pcb: {position: [31.6, 25.8], layer: front, rotation: 90}
+      pin_nets: {"1": 3V3, "2": SDA}
+    - ref: R6
+      template: resistor_0603
+      value: 4.7k
+      pcb: {position: [33.8, 25.8], layer: front, rotation: 90}
+      pin_nets: {"1": 3V3, "2": SCL}
+    - ref: U3
+      template: ds3231mz
+      pcb: {position: [37.9, 26.6], layer: front, rotation: 270}
+      pin_nets: {"2": 3V3, "5": GND, "6": VBAT, "7": SDA, "8": SCL}
+      no_connect_pins: ["1", "3", "4"]
+    - ref: BT1
+      template: cr1220_holder
+      pcb: {position: [18.5, 36.0], layer: front}
+      pin_nets: {"1": VBAT, "2": GND}
+
+      # ---- Contacts to the main board. value = target "REF.PAD" on the
+      #      as-fabricated board; check_contacts.py reads it.
+    - ref: TP1
+      template: tp_d1_5
+      value: "U2.3"
+      pcb: {position: [47.15, 20.55], layer: front}
+      pin_nets: {"1": VCC}
+    - ref: TP2
+      template: tp_d1_0
+      value: "C119.1"
+      pcb: {position: [42.96, 27.05], layer: front}
+      pin_nets: {"1": VCC}
+    - ref: TP3
+      template: tp_d1_0
+      value: "C118.1"
+      pcb: {position: [30.0, 35.54], layer: front}
+      pin_nets: {"1": VCC}
+    - ref: TP4
+      template: tp_d1_5
+      value: "U2.1"
+      pcb: {position: [47.15, 15.95], layer: front}
+      pin_nets: {"1": GND}
+    - ref: TP5
+      template: tp_d1_0
+      value: "C120.2"
+      pcb: {position: [32.13, 14.25], layer: front}
+      pin_nets: {"1": GND}
+    - ref: TP6
+      template: tp_d1_0
+      value: "C118.2"
+      pcb: {position: [30.0, 33.46], layer: front}
+      pin_nets: {"1": GND}
+    - ref: TP7
+      template: tp_d2_5
+      value: "BT1.2"
+      pcb: {position: [3.0, 32.0], layer: front}
+      pin_nets: {"1": GND}
+    - ref: TP8
+      template: tp_d1_0
+      value: "R1.2"
+      pcb: {position: [4.86, 19.44], layer: front}
+      pin_nets: {"1": D1}
