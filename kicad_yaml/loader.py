@@ -41,7 +41,7 @@ class LoadError(ValueError):
     """Raised when a YAML document can't be parsed into a valid Design."""
 
 
-_TOP_LEVEL_KEYS = {"project", "board", "global_nets", "templates", "sheets"}
+_TOP_LEVEL_KEYS = {"project", "board", "global_nets", "templates", "sheets", "library_paths"}
 _PROJECT_KEYS = {"name", "kicad_version", "format_version"}
 _BOARD_KEYS = {
     "size", "paper", "zones", "layers", "stackup", "plane_assignments",
@@ -87,6 +87,8 @@ def load_design(source: Union[Path, str]) -> Design:
     if not isinstance(data, dict):
         raise LoadError("document root must be a mapping")
 
+    base_dir = source.parent.resolve() if isinstance(source, Path) else Path.cwd()
+
     _require_keys(data, _TOP_LEVEL_KEYS, "top level", required={"project", "board", "sheets"})
     try:
         design = Design(
@@ -95,6 +97,7 @@ def load_design(source: Union[Path, str]) -> Design:
             global_nets=_as_str_list(data.get("global_nets", []), "global_nets"),
             templates=_build_templates(data.get("templates", {})),
             sheets=_build_sheets(data["sheets"]),
+            library_paths=_build_library_paths(data.get("library_paths", []), base_dir),
         )
     except ValueError as exc:
         raise LoadError(str(exc)) from exc
@@ -393,6 +396,23 @@ def _as_str_list(obj: Any, context: str) -> List[str]:
     if not isinstance(obj, list):
         raise LoadError(f"{context} must be a list")
     return [str(x) for x in obj]
+
+
+def _build_library_paths(obj: Any, base_dir: Path) -> List[Path]:
+    if obj is None:
+        return []
+    if not isinstance(obj, list) or not all(isinstance(p, str) for p in obj):
+        raise LoadError("library_paths must be a list of directory paths")
+    out: List[Path] = []
+    for raw in obj:
+        p = Path(raw)
+        if not p.is_absolute():
+            p = base_dir / p
+        p = p.resolve()
+        if not p.is_dir():
+            raise LoadError(f"library_paths entry '{raw}' is not a directory (resolved to {p})")
+        out.append(p)
+    return out
 
 
 def _as_xy(obj: Any, context: str) -> Tuple[float, float]:

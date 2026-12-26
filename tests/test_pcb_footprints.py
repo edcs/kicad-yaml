@@ -100,3 +100,52 @@ def test_back_footprint_layer_flipped_and_rotation_inverted():
     fp_texts = [g for g in fp.graphicItems if isinstance(g, FpText)]
     assert any(t.effects and t.effects.justify and t.effects.justify.mirror
                for t in fp_texts)
+
+
+def test_back_footprint_pads_x_mirrored():
+    """A part placed on the back must have its pad X-coords mirrored so the
+    chip's physical pins land on the pads the schematic wired them to.
+
+    The fake SMD footprint has pad 1 at local (-0.5, 0) and pad 2 at
+    (+0.5, 0).  When placed on the front with no rotation, pad 1 stays at
+    local X = -0.5.  When placed on the back, KiCad's native "flip to back"
+    operation X-mirrors the footprint (matching how a chip physically lands
+    when you put the same part on the other side of the board), so pad 1
+    must end up at local X = +0.5 in the .kicad_pcb file.
+
+    Without this, every IC on the back layer ends up wired to the
+    mirror-image pin of what the schematic intended (e.g. an ESP32 module's
+    3V3 trace lands on a GPIO instead of pin 2).
+    """
+    resolved = [
+        ResolvedComponent(
+            ref="U1",
+            sheet_id="main",
+            symbol_lib_name="Fake:FakeR",
+            footprint_lib_name="Fake:FakeSMD",
+            value="x",
+            pcb_position=(10.0, 15.0),
+            pcb_layer=Layer.BACK,
+            pcb_rotation=0.0,
+            pin_nets={"1": "VCC", "2": "GND"},
+            no_connect_pins=[],
+            sch_position=(100.0, 100.0),
+        ),
+    ]
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "t.kicad_pcb"
+        write_pcb(
+            _design(), resolved, net_order=["VCC", "GND"], output=out,
+            libraries=LibraryResolver(kicad_share=FAKE_SHARE),
+        )
+        board = KiBoard.from_file(str(out))
+    fp = board.footprints[0]
+    pads_by_num = {p.number: p for p in fp.pads if p.position is not None}
+    assert pads_by_num["1"].position.X == 0.5, (
+        f"pad 1 should be X-mirrored to +0.5 on back layer, "
+        f"got {pads_by_num['1'].position.X}"
+    )
+    assert pads_by_num["2"].position.X == -0.5
+    # Y is unchanged by the mirror.
+    assert pads_by_num["1"].position.Y == 0
+    assert pads_by_num["2"].position.Y == 0

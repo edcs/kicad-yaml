@@ -890,22 +890,41 @@ def _bake_footprint_rotation(fp: Footprint, angle_deg: float) -> None:
 
 
 def flip_footprint_to_back(fp: Footprint) -> None:
-    """Remap F.* → B.* on every sub-item and set mirrored text effects."""
+    """Mirror across the Y-axis (X-flip) and remap F.* → B.* on every
+    sub-item.  Matches KiCad's native "flip to back" (F key) behaviour.
+
+    Without the X-mirror, a back-layer chip's pads end up at the wrong
+    physical location: the schematic-defined nets reach the chip's
+    mirror-image pin instead of the intended pin.  Symptom is silent and
+    catastrophic — every IC on the back layer ends up miswired.
+    """
     fp.layer = _flip_layer(fp.layer)
     for pad in fp.pads:
         pad.layers = [_flip_layer(l) for l in pad.layers]
+        _mirror_x(getattr(pad, "position", None))
     for g in fp.graphicItems or []:
         if hasattr(g, "layer") and g.layer:
             g.layer = _flip_layer(g.layer)
+        for attr in ("position", "start", "end", "mid", "center"):
+            _mirror_x(getattr(g, attr, None))
+        pts = getattr(g, "coordinates", None)
+        if pts is not None:
+            for pt in pts:
+                _mirror_x(pt)
         if type(g).__name__ == "FpText" and getattr(g, "effects", None):
             justify = g.effects.justify
             if justify is not None:
                 justify.mirror = True
+    for zone in fp.zones or []:
+        for poly in (zone.polygons or []):
+            for pt in (poly.coordinates or []):
+                _mirror_x(pt)
     # Property raw s-exprs are preserved by kicad_property_patch; flip any
     # layer entries inside so silkscreen/fab references move to the back,
-    # and add (justify mirror) to their effects so the text reads right
-    # when viewed from the back of the board.  Without this, KiCad DRC
-    # raises a "nonmirrored_text_on_back_layer" warning for every property.
+    # add (justify mirror) to their effects so the text reads right when
+    # viewed from the back of the board (DRC otherwise raises
+    # "nonmirrored_text_on_back_layer"), and X-mirror any (at X Y ...)
+    # so the silkscreen label tracks the flipped footprint.
     raw = getattr(fp, "_rawProperties", None)
     if raw:
         for name, item in raw.items():
@@ -916,6 +935,27 @@ def flip_footprint_to_back(fp: Footprint) -> None:
                     sub[1] = _flip_layer(sub[1])
                 elif sub[0] == "effects":
                     _ensure_text_mirrored(sub)
+                elif sub[0] == "at" and len(sub) >= 3:
+                    try:
+                        sub[1] = round(-float(sub[1]), 6)
+                    except (TypeError, ValueError):
+                        pass
+
+
+def _mirror_x(p) -> None:
+    """In-place X-mirror of a Position or point object (negates `X`)."""
+    if p is None:
+        return
+    p.X = -p.X
+    # Angles describe rotation of the sub-item's geometry. After a Y-axis
+    # mirror the sense of rotation reverses, so a θ-CCW pad becomes θ-CW
+    # which we store as (-θ mod 360). Symmetric pad shapes (most rects)
+    # don't care, but baked-in rotations and asymmetric chamfered roundrects
+    # do — keep them consistent so a later _bake_footprint_rotation applies
+    # the user's intended angle in the mirrored frame.
+    angle = getattr(p, "angle", None)
+    if angle is not None:
+        p.angle = (-float(angle)) % 360.0
 
 
 def _ensure_text_mirrored(effects_expr: list) -> None:

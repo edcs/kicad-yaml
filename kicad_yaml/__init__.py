@@ -74,7 +74,8 @@ def build(
                      source=_source_for(yaml_source))
 
     try:
-        libraries = LibraryResolver(kicad_share=kicad_share)
+        libraries = LibraryResolver(kicad_share=kicad_share,
+                                    extra_paths=design.library_paths)
     except LibraryError as e:
         return _fail("LIB-RESOLVER-INIT", str(e))
 
@@ -203,7 +204,8 @@ def validate(
                      source=_source_for(yaml_source))
 
     try:
-        libraries = LibraryResolver(kicad_share=kicad_share)
+        libraries = LibraryResolver(kicad_share=kicad_share,
+                                    extra_paths=design.library_paths)
     except LibraryError as e:
         return _fail("LIB-RESOLVER-INIT", str(e))
 

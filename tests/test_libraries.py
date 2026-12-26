@@ -47,3 +47,30 @@ def test_caching_same_lib_only_parsed_once():
 def test_auto_detect_requires_existing_path():
     with pytest.raises(LibraryError, match="could not find a KiCad"):
         LibraryResolver(kicad_share=Path("/definitely/not/here"))
+
+
+LOCAL = Path(__file__).parent / "fixtures" / "local_lib"
+
+
+def test_extra_path_footprint_resolves():
+    resolver = LibraryResolver(kicad_share=FIXTURES, extra_paths=[LOCAL])
+    fp = resolver.footprint("Local:LocalSMD")
+    assert fp.entryName == "LocalSMD"
+
+
+def test_extra_path_symbol_resolves():
+    resolver = LibraryResolver(kicad_share=FIXTURES, extra_paths=[LOCAL])
+    sym = resolver.symbol("Local:FakeC")
+    assert sym.entryName == "FakeC"
+
+
+def test_extra_path_does_not_shadow_stock():
+    resolver = LibraryResolver(kicad_share=FIXTURES, extra_paths=[LOCAL])
+    assert resolver.footprint("Fake:FakeSMD").entryName == "FakeSMD"
+    assert resolver.symbol("Fake:FakeC").entryName == "FakeC"
+
+
+def test_extra_path_unknown_library_lists_searched_dirs():
+    resolver = LibraryResolver(kicad_share=FIXTURES, extra_paths=[LOCAL])
+    with pytest.raises(LibraryError, match="local_lib"):
+        resolver.footprint("Nope:Anything")
