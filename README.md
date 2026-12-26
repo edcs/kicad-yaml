@@ -1,79 +1,84 @@
 # kicad-yaml
 
-Describe a KiCad PCB design in YAML. Get valid schematic and PCB files out.
+> [!IMPORTANT]
+> **This project is archived and no longer maintained.** KiCad now covers the gap it was built to fill.
+>
+> kicad-yaml gave AI tools and scripts a way to generate KiCad designs without writing KiCad's file format by hand. KiCad 11, whose first release candidate came out in December 2026, extends KiCad's official [IPC API](https://dev-docs.kicad.org/en/apis-and-binding/ipc-api/) to the schematic editor and runs it headless with `kicad-cli api-server`. Tools can now work on a real KiCad design directly.
+>
+> My work on agent-driven PCB design continues in **[Leadframe](https://github.com/edcs/leadframe)**, an open-source, KiCad-compatible PCB editor for the browser where you and an AI agent edit the same board.
 
-## Why
+Describe a PCB in YAML and get KiCad 10 schematic and board files out.
 
-In SolidWorks, a **design table** lets you define a parametric model in a spreadsheet. Dimensions, configurations, and variants live as pure data. The CAD engine generates the geometry.
+<p align="center">
+  <img src="docs/images/neopixel-grid.png" alt="KiCad 3D render of the example board: an 8 by 8 grid of WS2812B LEDs, each with a decoupling capacitor below it" width="700">
+</p>
 
-There's no equivalent for KiCad. If you want to programmatically generate a board, you write a bespoke Python script against kiutils or pcbnew, mixing design intent with file-format plumbing.
+The board above comes from [one short YAML file](examples/neopixel_grid/design.yaml). This is the part that places 64 LEDs and chains their data lines:
 
-`kicad-yaml` separates the two. You describe *what* your board is in a declarative YAML file. The tool handles *how* to turn that into `.kicad_pcb` and `.kicad_sch` files.
+```yaml
+grids:
+  - id: leds
+    shape: [8, 8]
+    pitch: [10, 10]
+    origin: [15, 15]
+    parts_per_cell:
+      - template: ws2812b
+        ref: "LED{index}"
+        pin_nets:
+          "1": VCC
+          "2": "D{index+1}"
+          "3": GND
+          "4": "D{index}"
+```
 
-## What it's for
+## Why I built it
 
-The primary use case isn't hand-authoring YAML. It's providing a **stable, well-documented protocol** that AI tools can target:
+SolidWorks has design tables: you keep a model's dimensions and variants in a spreadsheet, and the CAD engine generates the geometry. KiCad had no equivalent. Generating a board meant writing a Python script that mixed design intent with file-format plumbing.
 
-- **MCP servers** that generate or modify PCB designs from natural-language instructions
-- **AI coding assistants** that can read and write the schema without understanding KiCad's S-expression format
-- **Automated pipelines** that produce boards from higher-level specs
+kicad-yaml separates the two. The YAML holds the design, with a documented schema that a person or a language model can write, and the compiler turns it into `.kicad_sch` and `.kicad_pcb` files.
 
-The YAML schema is the contract, and the Python tool is the reference compiler.
+## Features
+
+- **Parametric grids** with `{index}`, `{row}` and `{col}` expressions, serpentine ordering, and vias and tracks generated per cell.
+- **Hierarchical sheets**, with nets mapped between parent and child.
+- **Both sides of the board.** Parts on the back are mirrored and rotated as KiCad does it.
+- **Two or four copper layers**, copper pours and inner-layer planes.
+- **Rebuilds that keep your routing.** Tracks and vias you draw in KiCad carry over to the next build.
+- **`sync`**, which copies positions, rotations and label placements you change in KiCad back into the YAML.
+- **Project-local libraries** for your own symbols and footprints.
+- **Structured errors** with stable codes, for tools that call it from Python.
 
 ## Quick start
+
+You need [uv](https://docs.astral.sh/uv/) and a KiCad 10 install, which supplies the symbol and footprint libraries.
 
 ```bash
 git clone https://github.com/edcs/kicad-yaml.git
 cd kicad-yaml
-uv venv --python 3.12 .venv
-.venv/bin/pip install -e ".[dev]"
+uv run kicad-yaml build examples/neopixel_grid/design.yaml
 ```
 
-Requires KiCad 10. On non-default installs, set `KICAD_SHARE`:
-
-```bash
-export KICAD_SHARE=/path/to/kicad/SharedSupport
-```
-
-Build the included example:
-
-```bash
-kicad-yaml build examples/neopixel_grid/design.yaml
-```
+Open `examples/neopixel_grid/neopixel_grid.kicad_pcb` in KiCad to see the result. If kicad-yaml can't find your KiCad libraries, set `KICAD_SHARE` to the folder that contains `symbols` and `footprints`.
 
 ## Documentation
 
-- [Getting started](docs/getting-started.md): install, CLI, first build
-- [Schema reference](docs/schema.md): every YAML key documented
-- [Examples](docs/examples.md): flat grids, hierarchical sheets, back-side components
+- [Getting started](docs/getting-started.md): commands, the `sync` workflow and the Python API
+- [Schema reference](docs/schema.md): every YAML key
+- [Examples](docs/examples.md): grids, hierarchical sheets and back-side parts
 
-## Public API
+## Known limitations
 
-The CLI wraps a Python API. Any UI layer can call it directly.
+These won't be fixed, as the project is archived.
 
-```python
-from kicad_yaml import build, validate
+- **KiCad 10 is the only supported version.** The tests and geometry checks ran against KiCad 10.0.
+- **The board outline is a rectangle.**
+- **A rebuild keeps tracks and vias only.** Zones, text and drawings you add in KiCad are lost, so define zones and text in the YAML.
+- **Moving a part doesn't move its tracks.** They stay where they were, and KiCad's DRC reports them.
+- **`sync` skips grid parts**, because the grid sets their positions.
+- **Six of KiCad 10's 15,472 stock footprints don't load**, including two for the Raspberry Pi Pico. The [kiutils](https://github.com/mvnmgrx/kiutils) parser doesn't support arcs inside polygons, or dimensions in a footprint. `build` stops with an error that names the footprint.
 
-result = build("design.yaml", output_dir="./out")
-# result.success, result.generated_files, result.errors
-```
+If you carry on with this code, you're welcome to fork it.
 
-See [Getting started](docs/getting-started.md) for details.
+## Licence
 
-## Status
-
-KiCad 10 only. Current features:
-
-- Flat and hierarchical sheets with net propagation
-- Grid parametrics with `{index}`/`{row}`/`{col}` expressions, serpentine / corner-start options for daisy-chained matrices
-- Per-cell stitching vias (`vias_per_cell`) with automatic back-side-pad conflict detection
-- Per-cell track segments (`tracks_per_cell`) for daisy-chained signals — generates the whole chain every build, no manual routing
-- Back-side component placement with automatic rotation handling
-- Board-level copper pours (`board.zones`) for power planes
-- Route preservation — manual tracks and vias survive a rebuild so long as the components they connect to haven't moved
-- `--reload` flag that asks a running KiCad PCB Editor to reload the file after a build (macOS only; requires Accessibility permission)
-- Correct KiCad 10 format stamp on generated files (no "older version will be upgraded on save" banner); override with `project.format_version` if needed
-
-## License
-
-MIT
+[MIT](LICENSE). The footprints in `tests/fixtures/real_daughterboard/kicad_share` come from the KiCad libraries and keep [their own licence](tests/fixtures/real_daughterboard/kicad_share/README.md).
